@@ -61,6 +61,7 @@ import { recall, formatRecall, } from "./lib/recall.js";
 import { initAudit, closeAudit, readAuditLog, readAuditFromDb, formatAuditTimeline } from "./lib/audit.js";
 import { disableWriteTimeEmbedding, flushWriteTimeEmbeddings } from "./lib/embedQueue.js";
 import { createStdioShutdown, trackStdioRequests, parseShutdownTimeout } from "./lib/stdioShutdown.js";
+import { logMcpError } from "./lib/mcpErrorLog.js";
 import { logError } from "./lib/log.js";
 import { markAgentSurface, MemoryDeletionRefusedError } from "./lib/memoryDeleteGuard.js";
 import { GnosysDB, isVisibleInProject, type MemoryScope, type ProjectVisibility } from "./lib/db.js";
@@ -4572,16 +4573,11 @@ export async function startMcpServer() {
   // Same skip list as the CLI: the memory-delete override stays process-env only.
   loadGnosysEnv({ skipKeys: [MEMORY_DELETE_OVERRIDE_ENV] });
   await ensureSqliteRuntime();
-  // v5.12.1 reliability: an escaped async error must not kill the server.
-  // Log to stderr (stdout is JSON-RPC in stdio mode) and keep serving —
-  // all persistent state is transactional SQLite, so survivors are safe.
   process.on("unhandledRejection", (reason) => {
-    console.error(
-      `Gnosys MCP: unhandled rejection — ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`,
-    );
+    logMcpError("Gnosys MCP: unhandled rejection —", reason);
   });
   process.on("uncaughtException", (err) => {
-    console.error(`Gnosys MCP: uncaught exception — ${err.stack || err.message}`);
+    logMcpError("Gnosys MCP: uncaught exception —", err);
   });
 
   // v5.7.1 (#15): start the upgrade-marker watcher BEFORE anything else.
@@ -4672,7 +4668,7 @@ export async function startMcpServer() {
   // v5.12: HTTP transport (central-server topology) — opt-in via env, set by
   // `gnosys serve --transport http`. Each session gets its own McpServer
   // (registrations replayed); all share the module-global brain/search.
-  const timeoutMs = parseShutdownTimeout(process.env.GNOSYS_SHUTDOWN_TIMEOUT_MS, message => console.error(message));
+  const timeoutMs = parseShutdownTimeout(process.env.GNOSYS_SHUTDOWN_TIMEOUT_MS, logMcpError);
   let resourcesClosed = false;
   const closeResources = () => {
     if (resourcesClosed) return;
@@ -4716,7 +4712,7 @@ export async function startMcpServer() {
           }
         },
         exit: code => process.exit(code),
-        log: (message, error) => console.error(message, error ?? ""),
+        log: logMcpError,
         timeoutMs,
       });
       process.on("SIGINT", () => { void shutdown(130); });
@@ -4761,7 +4757,7 @@ export async function startMcpServer() {
     },
     closeSync: closeResources,
     exit: code => process.exit(code),
-    log: (message, error) => console.error(message, error ?? ""),
+    log: logMcpError,
     timeoutMs,
   });
   const disconnected = () => { process.stdin.pause(); void shutdown(); };
