@@ -259,7 +259,7 @@ registerHooks({ load(url, context, nextLoad) {
     try {
       expect(db.getAllMemories().map(memory => memory.title)).toContain(marker);
       if (instance.stderr.includes("Write-time embeddings: enabled")) {
-        expect(db.getAllEmbeddings().length).toBe(1);
+        expect(db.getEmbeddingCount()).toBe(1);
       }
     } finally {
       db.close();

@@ -50,10 +50,10 @@ it("replaces chunks atomically, preserves coverage, and invalidates changed embe
   env.db.replaceEmbeddingChunks("a", DEFAULT_EMBEDDING_MODEL, [vector(1, 0), vector(0, 1)]);
   expect(env.db.getEmbeddingCount()).toBe(1);
   expect(env.db.countMemoriesMissingEmbedding()).toBe(0);
-  expect(env.db.getEmbedding("a")).toEqual(vector(1, 0));
+  expect(env.db.getEmbedding("a")).toBeNull();
   expect(() => env.db.replaceEmbeddingChunks("a", MINILM_MODEL, [vector(5, 5), Buffer.from([1, 2, 3])])).toThrow();
   expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).map((entry) => entry.vector)).toEqual([vector(1, 0), vector(0, 1)]);
-  expect(env.db.getEmbedding("a")).toEqual(vector(1, 0));
+  expect(env.db.getEmbedding("a")).toBeNull();
   env.db.updateMemory("a", { reinforcement_count: 4 });
   expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).length).toBe(2);
   env.db.updateMemory("a", { tags: '["changed"]' });
@@ -165,7 +165,7 @@ it("falls back within a project even when another project has the configured mod
 
 it("resumes an interrupted --all rebuild even when all original vectors used the configured model", async () => {
   for (const id of ["a", "b"]) {
-    env.db.insertMemory(makeMemory({ id }));
+    env.db.insertMemory(makeMemory({ id, modified: id === "a" ? "2026-01-02" : "2026-01-01" }));
     env.db.replaceEmbeddingChunks(id, DEFAULT_EMBEDDING_MODEL, [vector(9, 9)]);
   }
   const embedder = {
@@ -175,7 +175,18 @@ it("resumes an interrupted --all rebuild even when all original vectors used the
   await expect(backfillCentralDbEmbeddings(env.db, embedder, {
     mode: "all", batchSize: 1, onProgress: () => { throw new Error("shutdown"); },
   })).rejects.toThrow("shutdown");
-  expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).length).toBe(1);
+  env.db.close();
+  env.db = new GnosysDB(env.tmpDir);
+  expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).map((entry) => entry.vector)).toEqual([vector(1, 0), vector(9, 9)]);
+  expect(env.db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL)).toEqual({ matched: 1, mismatched: 1 });
+  const query = vi.fn(async () => new Float32Array([1, 0]));
+  const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const mode of ["semantic", "hybrid"] satisfies Array<"semantic" | "hybrid">) {
+    const results = await new GnosysDbSearch(env.db).hybridSearch("Test Memory", 10, mode, query);
+    expect(results.map((hit) => [hit.memoryId, hit.sources]).sort()).toEqual([["a", ["keyword"]], ["b", ["keyword"]]]);
+  }
+  expect(query.mock.calls).toEqual([]);
+  expect(warning).toHaveBeenLastCalledWith(`Gnosys: 1 memories still need re-embedding for ${DEFAULT_EMBEDDING_MODEL}. Using keyword search. Run gnosys re-embed.`);
   expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 1, total: 1 });
   expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).map((entry) => entry.vector)).toEqual([vector(1, 0), vector(1, 0)]);
 });
@@ -202,7 +213,7 @@ it("preserves chunks when unchanged content is re-saved without an embedding", (
   expect(env.db.getMemoryEmbeddingChunks("resaved")).toEqual({
     modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)],
   });
-  expect(env.db.getEmbedding("resaved")).toEqual(vector(1, 0));
+  expect(env.db.getEmbedding("resaved")).toBeNull();
   env.db.insertMemory({ ...memory, content: "Changed" });
   expect(env.db.getMemoryEmbeddingChunks("resaved")).toBeNull();
   expect(env.db.getEmbedding("resaved")).toBeNull();
@@ -225,11 +236,16 @@ it("preserves model-tagged chunks across upserts, push, pull, and metadata-only 
     expect((await pull.pull()).errors).toEqual([]);
     expect(receiver.db.getMemoryEmbeddingChunks("synced")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)] });
     receiver.db.setMeta("remote_last_synced_at", "2026-01-02");
+    receiver.db.beginEmbeddingRebuild(DEFAULT_EMBEDDING_MODEL);
     remote.db.updateMemory("synced", { modified: "2026-01-03", reinforcement_count: 3 });
     expect((await pull.pull()).errors).toEqual([]);
     expect(receiver.db.getMemoryEmbeddingChunks("synced")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)] });
     expect(receiver.db.getMemory("synced")?.reinforcement_count).toBe(3);
+    expect(receiver.db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL)).toEqual({ matched: 0, mismatched: 1 });
+    expect(receiver.db.getMemoriesForEmbedding({ kind: "pending", modelId: DEFAULT_EMBEDDING_MODEL }).map((row) => row.id)).toEqual(["synced"]);
     expect(receiver.db.countMemoriesMissingEmbedding()).toBe(0);
+    expect(receiver.db.getEmbedding("synced")).toBeNull();
+    expect(remote.db.getEmbedding("synced")).toBeNull();
   } finally {
     push.closeRemote(); pull.closeRemote();
     await cleanupTestEnv(remote); await cleanupTestEnv(receiver);

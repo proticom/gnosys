@@ -74,8 +74,11 @@ gnosys re-embed --limit 100       # embed at most 100 pending memories
 gnosys re-embed --all             # explicitly regenerate every memory
 ```
 
-`--all` clears the derived chunk index first. Each memory's chunks are saved together. After interruption, run `gnosys re-embed`
-without `--all` to resume. `gnosys reindex` remains an explicit full rebuild.
+`--all` replaces vectors as each memory completes and tracks unfinished work.
+A missing runtime leaves existing vectors intact. Search stays keyword-only
+during an incomplete rebuild, including a rebuild with the same model. After
+interruption, run `gnosys re-embed` without `--all` to resume. `gnosys reindex`
+remains an explicit full rebuild.
 
 Set `embeddings.model` in project or global `gnosys.json`, or use the config CLI:
 
@@ -87,15 +90,17 @@ gnosys re-embed
 MiniLM uses mean pooling, normalization, and 512-token windows with 128-token
 overlap. To switch back, set `embedding-model` to the Granite repository ID above.
 The central DB stores model IDs and dimensions in `memory_chunk_vectors` and
-mirrors the first chunk into `memories.embedding` for legacy readers. Content
-changes invalidate those vectors. Unlabelled vectors imported from older project
+mirrors the first chunk into `memories.embedding` only for MiniLM. Granite leaves
+that legacy column NULL. Content changes invalidate those vectors. Unlabelled vectors imported from older project
 bundles require `re-embed`. Local Web KB exports keep their explicit MiniLM model.
 Doctor, dashboard and Dream report matched, mismatched and missing coverage for
 the configured model. Dream leaves model migration to `gnosys re-embed`.
 
-Downgrading to 7.0.1 with a schema-v6 brain wipes chunk vectors when a memory is
-re-saved and leaves search keyword-only. After upgrading again, run
-`gnosys re-embed` to restore semantic search.
+Older installs (7.0.1 and earlier) fall back to keyword search on a Granite brain.
+To keep semantic search working on older installs, run
+`gnosys config set embedding-model Xenova/all-MiniLM-L6-v2` then `gnosys re-embed`
+before downgrading. Version 7.0.1 wipes chunk vectors when a schema-v6 memory is
+re-saved. After upgrading again, run `gnosys re-embed` to restore semantic search.
 
 ## What you get
 

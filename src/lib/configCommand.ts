@@ -132,7 +132,13 @@ export async function runConfigSetCommand(
     
         switch (key) {
           case "embedding-model": {
-            const model = EmbeddingModelIdSchema.parse(value);
+            const parsed = EmbeddingModelIdSchema.safeParse(value);
+            if (!parsed.success) {
+              console.error(`Invalid embedding model "${value}". Allowed models: ${EmbeddingModelIdSchema.options.join(", ")}.`);
+              process.exitCode = 1;
+              return;
+            }
+            const model = parsed.data;
             diffRow = { label: "embeddings.model", from: cfg.embeddings.model, to: model };
             cfg.embeddings.model = model;
             break;

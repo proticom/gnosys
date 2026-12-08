@@ -1,4 +1,4 @@
-import { EmbeddingModelIdSchema, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingModelId } from "./embeddingModels.js";
+import { DEFAULT_EMBEDDING_MODEL, EmbeddingModelIdSchema, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingModelId } from "./embeddingModels.js";
 import type { SQLInputValue } from "node:sqlite";
 import { sqliteErrorCode } from "./sqliteError.js";
 import { prepare } from "./sqliteStatement.js";
@@ -188,6 +188,7 @@ export interface MigrationStats {
 }
 
 const SCHEMA_VERSION = 6;
+const EMBEDDING_REBUILD_PREFIX = "embedding-rebuild:";
 
 const FTS_SOURCE_COLUMNS = ["id", "title", "category", "tags", "relevance", "content", "summary"] as const;
 
@@ -1712,13 +1713,13 @@ export class GnosysDB {
     selection: { kind: "missing" | "all" } | { kind: "pending"; modelId: EmbeddingModelId },
     limit?: number,
   ): Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }> {
-    const where = selection.kind === "missing" ? "WHERE embedding IS NULL" : selection.kind === "pending"
-      ? "WHERE NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id AND model_id = ?)" : "";
+    const where = selection.kind === "missing" ? "WHERE embedding IS NULL AND NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id)" : selection.kind === "pending"
+      ? "WHERE NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id AND model_id = ?) OR EXISTS (SELECT 1 FROM gnosys_meta WHERE key = ? || memories.id AND value = ?)" : "";
     const lim = limit && limit > 0 ? ` LIMIT ${Math.floor(limit)}` : "";
     return this.withRecovery(() =>
       this.prep(
         `SELECT id, title, relevance, tags, content FROM memories ${where} ORDER BY modified DESC${lim}`,
-      ).all(...(selection.kind === "pending" ? [selection.modelId] : [])) as Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }>,
+      ).all(...(selection.kind === "pending" ? [selection.modelId, EMBEDDING_REBUILD_PREFIX, selection.modelId] : [])) as Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }>,
     );
   }
 
@@ -1737,10 +1738,9 @@ export class GnosysDB {
     );
   }
 
-  /** v5.13.0: memories whose embedding column is NULL (embedding-health check). */
   countMemoriesMissingEmbedding(): number {
     return this.withRecovery(() => {
-      const row = this.prep("SELECT COUNT(*) as cnt FROM memories WHERE embedding IS NULL").get() as { cnt: number };
+      const row = this.prep("SELECT COUNT(*) as cnt FROM memories WHERE embedding IS NULL AND NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id)").get() as { cnt: number };
       return row.cnt;
     });
   }
@@ -1749,13 +1749,16 @@ export class GnosysDB {
     this.replaceEmbeddingChunks(id, MINILM_MODEL, [embedding]);
   }
 
-  replaceEmbeddingChunks(id: string, modelId: EmbeddingModelId, vectors: Buffer[]): void {
+  replaceEmbeddingChunks(id: string, modelId: EmbeddingModelId, vectors: Buffer[], source: "inference" | "copy" = "copy"): void {
     if (vectors.length === 0) throw new Error("A memory must have at least one embedding chunk");
     this.transaction(() => {
-      prepare(this.db, "UPDATE memories SET embedding = ? WHERE id = ?").run(vectors[0], id);
+      prepare(this.db, "UPDATE memories SET embedding = ? WHERE id = ?").run(modelId === MINILM_MODEL ? vectors[0] : null, id);
       prepare(this.db, "DELETE FROM memory_chunk_vectors WHERE memory_id = ?").run(id);
       const insert = prepare(this.db, "INSERT INTO memory_chunk_vectors(memory_id, chunk_index, vector, model_id, dims) VALUES (?, ?, ?, ?, ?)");
       vectors.forEach((vector, index) => { insert.run(id, index, vector, modelId, vector.byteLength / 4); });
+      if (source === "inference") {
+        prepare(this.db, "DELETE FROM gnosys_meta WHERE key = ? AND value = ?").run(`${EMBEDDING_REBUILD_PREFIX}${id}`, modelId);
+      }
     });
   }
 
@@ -1774,17 +1777,22 @@ export class GnosysDB {
     return this.withRecovery(() => this.prep(`
       SELECT COALESCE(SUM(matches), 0) AS matched, COUNT(*) - COALESCE(SUM(matches), 0) AS mismatched
       FROM (
-        SELECT COALESCE(MAX(c.model_id = ?), 0) AS matches
+        SELECT (r.key IS NULL AND COALESCE(MAX(c.model_id = ?), 0)) AS matches
         FROM memories m LEFT JOIN memory_chunk_vectors c ON c.memory_id = m.id
-        WHERE (m.embedding IS NOT NULL OR c.memory_id IS NOT NULL)
+        LEFT JOIN gnosys_meta r ON r.key = ? || m.id AND r.value = ?
+        WHERE (m.embedding IS NOT NULL OR c.memory_id IS NOT NULL OR r.key IS NOT NULL)
         ${activeOnly ? "AND COALESCE(m.status, 'active') = 'active' AND NULLIF(m.superseded_by, '') IS NULL AND m.tier = 'active'" : ""}${vis.clause}
         GROUP BY m.id
       )
-    `).get(modelId, ...vis.params) as EmbeddingCoverage);
+    `).get(modelId, EMBEDDING_REBUILD_PREFIX, modelId, ...vis.params) as EmbeddingCoverage);
   }
 
-  clearEmbeddingChunks(): void {
-    this.withRecovery(() => this.db.exec("DELETE FROM memory_chunk_vectors"));
+  beginEmbeddingRebuild(modelId: EmbeddingModelId): void {
+    this.transaction(() => {
+      prepare(this.db, "DELETE FROM gnosys_meta WHERE key LIKE ?").run(`${EMBEDDING_REBUILD_PREFIX}%`);
+      prepare(this.db, "INSERT INTO gnosys_meta(key, value, updated) SELECT ? || id, ?, ? FROM memories")
+        .run(EMBEDDING_REBUILD_PREFIX, modelId, new Date().toISOString());
+    });
   }
 
   getMemoryEmbeddingChunks(id: string): { modelId: EmbeddingModelId; vectors: Buffer[] } | null {
@@ -1811,11 +1819,8 @@ export class GnosysDB {
     );
   }
 
-  getEmbeddingCount(): number {
-    return this.withRecovery(() => {
-      const row = prepare(this.db, "SELECT COUNT(*) as cnt FROM memories WHERE embedding IS NOT NULL").get() as { cnt: number };
-      return row.cnt;
-    });
+  getEmbeddingCount(modelId: EmbeddingModelId = DEFAULT_EMBEDDING_MODEL): number {
+    return this.getEmbeddingCoverage(modelId).matched;
   }
 
   // ─── Transactions ───────────────────────────────────────────────────

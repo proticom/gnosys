@@ -52,12 +52,34 @@ describe("embedding failures preserve keyword recall", () => {
       expect(result.results.map(hit => ({ id: hit.relativePath, sources: hit.sources })))
         .toEqual([{ id: "auth-001", sources: ["keyword"] }]);
       if (result.kind !== "keyword-fallback") throw new Error("Expected fallback");
-      expect(result.note).toContain(`${mode} search ran keyword-only`);
-      expect(result.note).toContain("npm install @huggingface/transformers@^4.2.0 --prefix '");
-      expect(result.note).toContain("--foreground-scripts");
+      expect(result.diagnostic).toContain(`${mode} search ran keyword-only`);
+      expect(result.diagnostic).toContain("npm install @huggingface/transformers@^4.2.0 --prefix '");
+      expect(result.diagnostic).toContain("--foreground-scripts");
       embeddings.close();
     });
   }
+
+  it("re-embed --all preserves chunks and coverage when the runtime cannot import", async () => {
+    vi.doMock("@huggingface/transformers", () => {
+      throw new Error("Cannot find package '@huggingface/transformers'");
+    });
+    const { runReembedCommand } = await import("../lib/reembedCommand.js");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const exitCode = process.exitCode;
+    const chunks = db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL);
+    try {
+      await runReembedCommand(async () => new GnosysResolver(), { all: true });
+      expect(process.exitCode).toBe(1);
+      expect(error.mock.calls[0][0]).toContain("Re-embed failed: Local embeddings require a working @huggingface/transformers");
+      expect(db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL)).toEqual(chunks);
+      expect(db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL)).toEqual({ matched: 1, mismatched: 0 });
+    } finally {
+      process.exitCode = exitCode;
+      error.mockRestore();
+      output.mockRestore();
+    }
+  });
 
   it("reports native loading errors with their actual cause", async () => {
     vi.doMock("@huggingface/transformers", () => { throw new Error("dlopen: wrong architecture"); });
@@ -81,7 +103,7 @@ describe("embedding failures preserve keyword recall", () => {
     const result = await search.searchWithStatus("authentication", 5, "hybrid");
     expect(result.results.map(hit => hit.relativePath)).toEqual(["auth-001"]);
     if (result.kind !== "keyword-fallback") throw new Error("Expected fallback");
-    expect(result.note).toContain("Model download failed: offline");
+    expect(result.diagnostic).toContain("Model download failed: offline");
     embeddings.close();
   });
 

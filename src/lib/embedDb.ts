@@ -51,8 +51,7 @@ export async function backfillCentralDbEmbeddings(
   if (!db.isAvailable() || !db.isMigrated()) return { embedded: 0, total: 0 };
 
   const modelId = await embeddings.getModelId();
-  if (opts.mode === "all") db.clearEmbeddingChunks();
-  const mode = opts.mode === "all" ? "pending" : opts.mode ?? "missing";
+  const mode = opts.mode ?? "missing";
   const rows = db.getMemoriesForEmbedding(mode === "pending" ? { kind: mode, modelId } : { kind: mode }, opts.limit);
   const total = rows.length;
   if (total === 0) return { embedded: 0, total: 0 };
@@ -63,10 +62,11 @@ export async function backfillCentralDbEmbeddings(
   for (let i = 0; i < rows.length; i += batchSize) {
     const batch = rows.slice(i, i + batchSize);
     const vectors = await embeddings.embedChunks(batch.map(embeddingText));
+    if (mode === "all" && i === 0) db.beginEmbeddingRebuild(modelId);
     for (let j = 0; j < batch.length; j++) {
       const current = db.getMemory(batch[j].id);
       if (!current || embeddingText(current) !== embeddingText(batch[j])) continue;
-      db.replaceEmbeddingChunks(batch[j].id, modelId, vectors[j].map(float32ToBuffer));
+      db.replaceEmbeddingChunks(batch[j].id, modelId, vectors[j].map(float32ToBuffer), "inference");
       embedded++;
       opts.onProgress?.(embedded, total, batch[j].id);
     }
@@ -90,6 +90,6 @@ export async function embedMemoryIntoDb(
   const [vectors] = await embeddings.embedChunks([embeddingText(mem)]);
   const current = db.getMemory(id);
   if (!current || embeddingText(current) !== embeddingText(mem)) return false;
-  db.replaceEmbeddingChunks(id, modelId, vectors.map(float32ToBuffer));
+  db.replaceEmbeddingChunks(id, modelId, vectors.map(float32ToBuffer), "inference");
   return true;
 }

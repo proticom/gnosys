@@ -53,7 +53,7 @@ describe("hybrid health and supersession together", () => {
     expect(outcome.kind).toBe("requested");
     expect(outcome.results.map(hit => hit.memoryId)).toEqual(["new", "old", "archive"]);
     const text = formatMcpSearchResults({
-      query: "routing", results: outcome.results, search: { kind: "hybrid", embeddingCount: search.embeddingCount() },
+      query: "routing", results: outcome.results, search: { kind: "hybrid", embeddingCount: await search.embeddingCount() },
     });
     expect(text).toContain('Found 3 results for "routing" (3 embeddings indexed):');
     expect(text.split("\n").filter(line => line.startsWith("**"))).toEqual([

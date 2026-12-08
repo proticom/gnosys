@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -14,7 +17,7 @@ const model = "onnx-community/granite-embedding-small-english-r2-ONNX";
 const env = {
   PATH: process.env.PATH, HOME: path.join(fixture, "user"), GNOSYS_HOME: brain,
   GNOSYS_CONFIG_DIR: path.join(fixture, "config"), GNOSYS_CACHE_DIR: path.join(fixture, "cache"),
-  GNOSYS_PERSONAL: store, GNOSYS_LOCAL_ONLY: "1", VITEST: "true",
+  GNOSYS_PERSONAL: store, GNOSYS_LOCAL_ONLY: "1", VITEST: "true", NODE_NO_WARNINGS: "1", GNOSYS_MCP_TOOLSET: "full",
 };
 let db;
 try {
@@ -48,7 +51,7 @@ try {
       return pipe;
     }
   `);
-  writeFileSync(path.join(store, "gnosys.json"), JSON.stringify({ embeddings: { model } }));
+  writeFileSync(path.join(store, "gnosys.json"), JSON.stringify({ embeddings: { model }, dream: { enabled: false } }));
   const { GnosysDB } = await import(new URL("../dist/lib/db.js", import.meta.url));
   db = new GnosysDB(brain);
   for (const [id, content, modified] of [["late", "x".repeat(1400) + "NEEDLE", "2026-12-07"], ["other", "Unrelated material", "2026-12-06"]]) {
@@ -68,17 +71,64 @@ try {
     assert.equal(result.status, status, result.stderr || result.error?.message);
     return result;
   }
+  async function checkMcpCoverage(note, expectedStartup) {
+    const transport = new StdioClientTransport({
+      command: process.execPath, args: [path.join(installed, "dist/index.js")], cwd: fixture, env, stderr: "pipe",
+    });
+    let stderr = "";
+    transport.stderr.on("data", chunk => { stderr += chunk; });
+    const client = new Client({ name: "granite-coverage-check", version: "1" });
+    try {
+      await client.connect(transport);
+      for (const name of ["gnosys_hybrid_search", "gnosys_semantic_search"]) {
+        const result = await client.callTool({ name, arguments: { query: "late" } });
+        assert.notEqual(result.isError, true);
+        const text = result.content.map(item => item.text ?? "").join("\n");
+        assert.equal(text.split("\n\n")[0], note);
+        assert.match(text, /via: keyword/);
+      }
+      assert(stderr.includes(expectedStartup), stderr);
+      assert.equal(stderr.includes("Hybrid search: ready"), false);
+    } finally { await client.close(); }
+  }
+  function legacyCount() {
+    const raw = new DatabaseSync(path.join(brain, "gnosys.db"), { readOnly: true });
+    try { return raw.prepare("SELECT COUNT(*) AS count FROM memories WHERE embedding IS NOT NULL").get().count; }
+    finally { raw.close(); }
+  }
+  const invalid = cli(["config", "set", "embedding-model", "bogus/model"], 1);
+  assert.equal(invalid.stderr.trim(), `Invalid embedding model "bogus/model". Allowed models: ${model}, Xenova/all-MiniLM-L6-v2.`);
   const partial = cli(["re-embed", "--limit", "1"]);
   assert.match(partial.stdout, /Embedding: 1\/1 - late/);
   assert.match(partial.stdout, /1 memories still need re-embedding/);
   const partialSearch = cli(["semantic-search", "NEEDLE", "--json"]);
   assert.equal(JSON.parse(partialSearch.stdout).mode, "keyword");
+  const partialNote = `1 memories still need re-embedding for ${model}. Using keyword search. Run gnosys re-embed.`;
+  assert.equal(JSON.parse(partialSearch.stdout).note, partialNote);
+  assert.equal(JSON.parse(cli(["hybrid-search", "NEEDLE", "--json"]).stdout).note, partialNote);
   assert.match(partialSearch.stderr, /1 memories still need re-embedding/);
+  await checkMcpCoverage(partialNote, `Hybrid search: keyword fallback. Run gnosys re-embed. (1/2 matched, 1 mismatched, 0 missing for ${model})`);
   assert.equal(db.getEmbeddingChunks(model).length, 2);
   assert.match(cli(["re-embed"]).stdout, /Re-embed complete: 1\/1/);
   assert.match(cli(["re-embed"]).stdout, /Re-embed complete: 0\/0/);
   assert.equal(db.getEmbeddingCount(), 2);
   assert.equal(db.countMemoriesMissingEmbedding(), 0);
+  assert.equal(legacyCount(), 0);
+  const runtimeSource = readFileSync(path.join(fakeRuntime, "index.js"), "utf8");
+  const chunks = db.getEmbeddingChunks(model);
+  writeFileSync(path.join(fakeRuntime, "index.js"), `throw new Error("Cannot find package '@huggingface/transformers'");`);
+  try {
+    const failed = cli(["re-embed", "--all"], 1);
+    assert.match(failed.stderr, /Re-embed failed: Local embeddings require a working @huggingface\/transformers/);
+    assert.deepEqual(db.getEmbeddingChunks(model), chunks);
+    assert.deepEqual({ ...db.getEmbeddingCoverage(model) }, { matched: 2, mismatched: 0 });
+  } finally { writeFileSync(path.join(fakeRuntime, "index.js"), runtimeSource); }
+  assert.match(cli(["re-embed", "--all", "--limit", "1"]).stdout, /Re-embed complete: 1\/1/);
+  assert.deepEqual({ ...db.getEmbeddingCoverage(model) }, { matched: 1, mismatched: 1 });
+  assert.equal(db.getEmbeddingChunks(model).length, 3);
+  assert.equal(JSON.parse(cli(["semantic-search", "late", "--json"]).stdout).note, partialNote);
+  assert.match(cli(["re-embed"]).stdout, /Re-embed complete: 1\/1/);
+  assert.match(cli(["re-embed"]).stdout, /Re-embed complete: 0\/0/);
   const semantic = JSON.parse(cli(["semantic-search", "NEEDLE", "--json"]).stdout);
   assert.equal(semantic.results[0].relativePath, "late");
   assert.equal(semantic.results[0].score, 1);
@@ -89,6 +139,9 @@ try {
   assert.match(mismatch.stderr, /2 memories still need re-embedding for Xenova\/all-MiniLM-L6-v2/);
   assert.match(cli(["re-embed"]).stdout, /Re-embed complete: 2\/2/);
   assert.equal(db.getEmbeddingChunks(model).length, 0);
+  assert.equal(legacyCount(), 2);
+  assert.equal(db.getEmbeddingCount("Xenova/all-MiniLM-L6-v2"), 2);
+  assert.deepEqual(db.getEmbedding("late"), db.getMemoryEmbeddingChunks("late").vectors[0]);
   assert.equal(db.getEmbeddingChunks("Xenova/all-MiniLM-L6-v2").filter(c => c.id === "late").length, 4);
   assert.match(cli(["re-embed", "--all"]).stdout, /Re-embed complete: 2\/2/);
   cli(["re-embed", "--limit", "0"], 1);

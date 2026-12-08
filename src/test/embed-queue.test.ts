@@ -75,8 +75,8 @@ describe("embedQueue", () => {
     queueMemoryEmbedding("q-on-2");
     await flushWriteTimeEmbeddings();
 
-    expect(db.getEmbedding("q-on-1")).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
-    expect(db.getEmbedding("q-on-2")).toEqual(Buffer.from(new Float32Array([5, 6, 7, 8, ...Array<number>(380).fill(0)]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-on-1")?.vectors[0]).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-on-2")?.vectors[0]).toEqual(Buffer.from(new Float32Array([5, 6, 7, 8, ...Array<number>(380).fill(0)]).buffer));
     expect(modelRun.mock.calls).toEqual([
       [["First\nalpha\none\nFirst body"], { pooling: "cls", normalize: true }],
       [["Second\nbeta\ntwo\nSecond body"], { pooling: "cls", normalize: true }],
@@ -115,7 +115,7 @@ describe("embedQueue", () => {
     );
     await flushWriteTimeEmbeddings();
 
-    expect(db.getEmbedding("q-sync-1")).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-sync-1")?.vectors[0]).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
   });
 
   it("disable clears pending work", async () => {
@@ -133,6 +133,6 @@ describe("embedQueue", () => {
     await flushWriteTimeEmbeddings();
 
     expect(db.getEmbedding("q-clear-1")).toBeNull();
-    expect(db.getEmbedding("q-clear-2")).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-clear-2")?.vectors[0]).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
   });
 });

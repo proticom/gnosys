@@ -114,6 +114,8 @@ it("migrates known embedding models after an unknown model row", async () => {
   const stats = await migrate(env.tmpDir);
   expect(stats.memoriesMigrated).toBe(3);
   expect(env.db.getMemoryEmbeddingChunks("converted")).toBeNull();
+  expect(env.db.getEmbedding("missing")).toBeNull();
+  expect(env.db.getEmbedding("old")).toEqual(Buffer.from(new Float32Array([0, 1]).buffer));
   expect(env.db.getMemoryEmbeddingChunks("old")).toEqual({ modelId: MINILM_MODEL, vectors: [Buffer.from(new Float32Array([0, 1]).buffer)] });
   expect(env.db.getMemoryEmbeddingChunks("missing")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [Buffer.from(new Float32Array([1, 0]).buffer)] });
 });
@@ -163,7 +165,7 @@ it.each(["semantic", "hybrid"] satisfies Array<"semantic" | "hybrid">)("keeps le
   const outcome = await hybrid.searchWithStatus("Authentication", 10, mode);
   expect(outcome.kind).toBe("keyword-fallback");
   if (outcome.kind !== "keyword-fallback") throw new Error("Expected fallback");
-  expect(outcome.note).toBe(`Semantic embeddings unavailable — ${mode} search ran keyword-only. No embeddings indexed. Run gnosys_reindex to build embeddings and enable semantic recall (CLI: gnosys reindex).`);
+  expect(outcome.diagnostic).toBe(`Semantic embeddings unavailable — ${mode} search ran keyword-only. No embeddings indexed. Run gnosys_reindex to build embeddings and enable semantic recall (CLI: gnosys reindex).`);
   expect(outcome.results.map((hit) => [hit.memoryId, hit.sources])).toEqual([["unembedded", ["keyword"]]]);
   expect(coverage).toHaveBeenCalledTimes(1);
   expect(warning.mock.calls).toEqual([]);

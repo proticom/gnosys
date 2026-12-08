@@ -2420,8 +2420,8 @@ regTool(
         query,
         results,
         search: outcome.kind === "keyword-fallback"
-          ? { kind: "keyword-fallback", requested: "hybrid" }
-          : { kind: "hybrid", embeddingCount: hybridSearch.embeddingCount() },
+          ? { kind: "keyword-fallback", requested: "hybrid", note: outcome.note }
+          : { kind: "hybrid", embeddingCount: await hybridSearch.embeddingCount() },
       });
       if (results.length === 0) return { content: [{ type: "text", text }] };
 
@@ -2477,7 +2477,7 @@ regTool(
         query,
         results,
         search: outcome.kind === "keyword-fallback"
-          ? { kind: "keyword-fallback", requested: "semantic" }
+          ? { kind: "keyword-fallback", requested: "semantic", note: outcome.note }
           : { kind: "semantic" },
       });
       return { content: [{ type: "text", text }] };
@@ -4484,10 +4484,14 @@ async function initHeavyDeps(): Promise<void> {
   const { checkEmbeddingPackage } = await import("./lib/embeddingHealth.js");
   const embeddingRuntime = checkEmbeddingPackage();
 
-  const embCount = searchEngine.embeddingCount();
-  console.error(
-    `Hybrid search: ${embeddingRuntime.kind === "unavailable" ? "keyword fallback (local embeddings unavailable)" : embCount > 0 ? `ready (${embCount} embeddings)` : "available (CLI: gnosys reindex builds embeddings)"}`,
-  );
+  const coverage = await searchEngine.embeddingCoverage();
+  const coverageText = `${coverage.matched}/${coverage.total} matched, ${coverage.mismatched} mismatched, ${coverage.total - coverage.matched - coverage.mismatched} missing for ${coverage.modelId}`;
+  const searchStatus = embeddingRuntime.kind === "unavailable"
+    ? "keyword fallback (local embeddings unavailable)"
+    : coverage.mismatched > 0 || coverage.matched === 0
+      ? "keyword fallback. Run gnosys re-embed."
+      : coverage.matched < coverage.total ? "ready with partial coverage. Run gnosys re-embed." : "ready";
+  console.error(`Hybrid search: ${searchStatus} (${coverageText})`);
   console.error(
     `Ask engine: ${askEngine.isLLMAvailable ? `ready (${askEngine.providerName}/${askEngine.modelName})` : "disabled (configure LLM provider)"}`,
   );

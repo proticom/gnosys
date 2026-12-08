@@ -1,7 +1,9 @@
 
 
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL, type EmbeddingModelId } from "../lib/embeddingModels.js";
 import type { GnosysEmbeddings } from "../lib/embeddings.js";
 import {
   embeddingText,
@@ -69,7 +71,20 @@ describe("backfillCentralDbEmbeddings", () => {
     await cleanupTestEnv(env);
   });
 
-  it("fills every NULL embedding in missing mode", async () => {
+  it.each<EmbeddingModelId>([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL])("mirrors only MiniLM and finishes %s without reselecting completed memories", async (modelId) => {
+    const embedder = { ...fakeEmbedder, getModelId: async () => modelId };
+    expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 5, total: 5 });
+    const raw = new DatabaseSync(join(env.tmpDir, "gnosys.db"), { readOnly: true });
+    try {
+      expect(raw.prepare("SELECT COUNT(*) AS count FROM memories WHERE embedding IS NOT NULL").get()).toEqual({ count: modelId === MINILM_MODEL ? 5 : 0 });
+    } finally { raw.close(); }
+    expect(env.db.getEmbeddingCoverage(modelId)).toEqual({ matched: 5, mismatched: 0 });
+    expect(env.db.getMemoryEmbeddingChunks("emb-1")).toEqual({ modelId, vectors: [Buffer.from(new Float32Array([36, 1, 0, 0]).buffer)] });
+    expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 0, total: 0 });
+    expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "missing" })).toEqual({ embedded: 0, total: 0 });
+  });
+
+  it("fills memories without stored vectors in missing mode", async () => {
     expect(env.db.getEmbeddingCount()).toBe(0);
     expect(env.db.countMemoriesMissingEmbedding()).toBe(5);
 
@@ -88,8 +103,8 @@ describe("backfillCentralDbEmbeddings", () => {
 
     expect(result).toEqual({ embedded: 1, total: 1 });
     expect(env.db.getEmbeddingCount()).toBe(6);
-    expect(env.db.getEmbedding("emb-1")).toEqual(Buffer.from(new Float32Array([36, 1, 0, 0]).buffer));
-    expect(env.db.getEmbedding("emb-new")).toEqual(Buffer.from(new Float32Array([38, 1, 0, 0]).buffer));
+    expect(env.db.getMemoryEmbeddingChunks("emb-1")?.vectors[0]).toEqual(Buffer.from(new Float32Array([36, 1, 0, 0]).buffer));
+    expect(env.db.getMemoryEmbeddingChunks("emb-new")?.vectors[0]).toEqual(Buffer.from(new Float32Array([38, 1, 0, 0]).buffer));
   });
 
   it("all mode regenerates every row (reindex semantics)", async () => {
@@ -97,7 +112,7 @@ describe("backfillCentralDbEmbeddings", () => {
     for (let i = 1; i <= 5; i++) env.db.updateEmbedding(`emb-${i}`, Buffer.from(new Float32Array([99, 99, 99, 99]).buffer));
     const result = await backfillCentralDbEmbeddings(env.db, fakeEmbedder, { mode: "all" });
     expect(result).toEqual({ embedded: 5, total: 5 });
-    expect(env.db.getAllEmbeddings().map(({ embedding }) => Array.from(new Float32Array(embedding.buffer, embedding.byteOffset, 4))))
+    expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).map(({ vector }) => Array.from(new Float32Array(vector.buffer, vector.byteOffset, 4))))
       .toEqual([[36, 1, 0, 0], [36, 1, 0, 0], [36, 1, 0, 0], [36, 1, 0, 0], [36, 1, 0, 0]]);
   });
 
@@ -115,10 +130,10 @@ describe("backfillCentralDbEmbeddings", () => {
 
   it("stored vectors are readable through the DB-search path", async () => {
     await backfillCentralDbEmbeddings(env.db, fakeEmbedder, { mode: "missing" });
-    const all = env.db.getAllEmbeddings();
+    const all = env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL);
     expect(all).toHaveLength(5);
-    const first = new Float32Array(all[0].embedding.buffer, all[0].embedding.byteOffset, 4);
-    expect(first[1]).toBe(1); // fake embedder marker
+    const first = new Float32Array(all[0].vector.buffer, all[0].vector.byteOffset, 4);
+    expect(first[1]).toBe(1);
   });
 });
 
@@ -137,7 +152,7 @@ describe("embedMemoryIntoDb", () => {
     env.db.insertMemory(makeMemory({ id: "single-1", title: "Solo", content: "Solo content" }));
     const ok = await embedMemoryIntoDb(env.db, fakeEmbedder, "single-1");
     expect(ok).toBe(true);
-    expect(env.db.getEmbedding("single-1")).toEqual(Buffer.from(new Float32Array([35, 1, 0, 0]).buffer));
+    expect(env.db.getMemoryEmbeddingChunks("single-1")?.vectors[0]).toEqual(Buffer.from(new Float32Array([35, 1, 0, 0]).buffer));
   });
 
   it("returns false for a missing memory id", async () => {

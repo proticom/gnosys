@@ -1,5 +1,5 @@
 
-import { embeddingMismatchMessage } from "./embeddingModels.js";
+import { embeddingMismatchMessage, type EmbeddingCoverage, type EmbeddingModelId } from "./embeddingModels.js";
 import type { GnosysSearch } from "./search.js";
 import { GnosysEmbeddings } from "./embeddings.js";
 import type { GnosysResolver, LayeredMemory } from "./resolver.js";
@@ -7,14 +7,14 @@ import { GnosysArchive } from "./archive.js";
 import { GnosysDbSearch } from "./dbSearch.js";
 import type { GnosysDB, ProjectVisibility } from "./db.js";
 import type { HybridSearchResult, SearchMode } from "./searchTypes.js";
-import { checkEmbeddingPackage, EmbeddingUnavailableError } from "./embeddingHealth.js";
+import { checkEmbeddingPackage, EMBEDDING_FALLBACK_NOTE, EmbeddingUnavailableError } from "./embeddingHealth.js";
 import { rankReplacements } from "./searchStatus.js";
 
 export type { HybridSearchResult, SearchMode } from "./searchTypes.js";
 
 type SearchOutcome =
   | { kind: "requested"; results: HybridSearchResult[] }
-  | { kind: "keyword-fallback"; results: HybridSearchResult[]; note: string };
+  | { kind: "keyword-fallback"; results: HybridSearchResult[]; note: string; diagnostic?: string };
 
 /** RRF constant k — standard value from Cormack et al. 2009 */
 const RRF_K = 60;
@@ -81,7 +81,8 @@ export class GnosysHybridSearch {
           return {
             kind: "keyword-fallback",
             results: mode === "semantic" ? await this.hybridSearch(query, limit, "keyword", activeOnly, visibility) : results,
-            note: `Semantic embeddings unavailable — ${mode} search ran keyword-only. No embeddings indexed. Run gnosys_reindex to build embeddings and enable semantic recall (CLI: gnosys reindex).`,
+            note: EMBEDDING_FALLBACK_NOTE,
+            diagnostic: `Semantic embeddings unavailable — ${mode} search ran keyword-only. No embeddings indexed. Run gnosys_reindex to build embeddings and enable semantic recall (CLI: gnosys reindex).`,
           };
         }
         return fallback ? { kind: "keyword-fallback", results, note: fallback } : { kind: "requested", results };
@@ -93,7 +94,8 @@ export class GnosysHybridSearch {
     return {
       kind: "keyword-fallback",
       results: await this.hybridSearch(query, limit, "keyword", activeOnly, visibility),
-      note: `Semantic embeddings unavailable — ${mode} search ran keyword-only. ${reason}`,
+      note: EMBEDDING_FALLBACK_NOTE,
+      diagnostic: `Semantic embeddings unavailable — ${mode} search ran keyword-only. ${reason}`,
     };
   }
 
@@ -469,33 +471,28 @@ export class GnosysHybridSearch {
     return enriched;
   }
 
-  /**
-   * Check if embeddings are available.
-   */
-  hasEmbeddings(): boolean {
-    if (this.dbSearch && this.useDb()) return this.dbSearch.hasEmbeddings();
-    return this.embeddings.hasEmbeddings();
+  async hasEmbeddings(): Promise<boolean> {
+    return (await this.embeddingCoverage()).matched > 0;
   }
 
-  /**
-   * True when hybrid/semantic search can actually run its semantic leg.
-   * Mirrors the embedQuery gate in hybridSearch(): in DB mode, stored
-   * central-DB vectors are what matter (the query embedder loads the
-   * local model on demand); in legacy file mode, the store-local
-   * embeddings.db must be populated.
-   */
-  canRunSemantic(): boolean {
-    if (this.dbSearch && this.useDb()) {
-      return this.dbSearch.hasEmbeddings();
+  async canRunSemantic(): Promise<boolean> {
+    const coverage = await this.embeddingCoverage();
+    return coverage.matched > 0 && coverage.mismatched === 0;
+  }
+
+  async embeddingCount(): Promise<number> {
+    return (await this.embeddingCoverage()).matched;
+  }
+
+  async embeddingCoverage(): Promise<EmbeddingCoverage & { modelId: EmbeddingModelId; total: number }> {
+    const modelId = await this.embeddings.getModelId();
+    if (this.gnosysDb && this.useDb()) {
+      return { modelId, ...this.gnosysDb.getEmbeddingCoverage(modelId), total: this.gnosysDb.getMemoryCount().total };
     }
-    return this.embeddings.hasEmbeddings();
-  }
-
-  /**
-   * Get embedding count.
-   */
-  embeddingCount(): number {
-    if (this.dbSearch && this.useDb()) return this.dbSearch.embeddingCount();
-    return this.embeddings.count();
+    return {
+      modelId,
+      ...this.embeddings.getEmbeddingCoverage(modelId, this.search.getEmbeddingVisibility(false)),
+      total: (await this.resolver.getAllMemories()).length,
+    };
   }
 }

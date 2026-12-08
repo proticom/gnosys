@@ -1,4 +1,4 @@
-import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
+import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL } from "../lib/embeddingModels.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -90,11 +90,15 @@ describe("hybrid search degrade warnings (v5.12.3)", () => {
     const resolver = await GnosysResolver.resolveForProject(project);
     try {
       const hybrid = new GnosysHybridSearch(search, embeddings, resolver, store, db);
-      expect(hybrid.canRunSemantic()).toBe(false);
+      expect(await hybrid.canRunSemantic()).toBe(false);
       db.replaceEmbeddingChunks("hybrid-memory", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array([1, ...Array<number>(383).fill(0)]).buffer)]);
-      expect(hybrid.canRunSemantic()).toBe(true);
+      expect(await hybrid.canRunSemantic()).toBe(true);
       const results = await hybrid.hybridSearch("unrelatedword", 2, "semantic");
       expect(results.map(({ title, sources }) => ({ title, sources }))).toEqual([{ title: "Zebra database", sources: ["semantic"] }]);
+      db.insertMemory(makeMemory({ id: "old-model", title: "Old model" }));
+      db.replaceEmbeddingChunks("old-model", MINILM_MODEL, [Buffer.from(new Float32Array([1, ...Array<number>(383).fill(0)]).buffer)]);
+      expect(await hybrid.canRunSemantic()).toBe(false);
+      expect(await hybrid.embeddingCount()).toBe(1);
     } finally { search.close(); embeddings.close(); }
   });
 });

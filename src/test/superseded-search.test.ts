@@ -82,7 +82,7 @@ describe("history-visible search", () => {
     expect(env.db.searchFts("routing", 10, true).map((row) => row.id)).toEqual(["new"]);
     expect(env.db.discoverFts("routing", 10, true).map((row) => row.id)).toEqual(["new"]);
     expect(env.db.getActiveMemories().map((row) => row.id)).toEqual(["new"]);
-    expect(env.db.getAllEmbeddings(true).map((row) => row.id)).toEqual(["new"]);
+    expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL, true).map((row) => row.id)).toEqual(["new"]);
     expect(federatedSearch(env.db, "routing", { activeOnly: true }).map((row) => row.id)).toEqual(["new"]);
     expect(federatedDiscover(env.db, "routing", { activeOnly: true }).map((row) => row.id)).toEqual(["new"]);
     expect((await recall("routing", { gnosysDb: env.db, limit: 1 })).memories.map((row) => row.id)).toEqual(["new"]);
@@ -139,7 +139,7 @@ describe("history-visible search", () => {
     env.db.updateMemory("old", { status: "active" });
     expect(env.db.searchFts("routing", 10, true).map((row) => row.id)).toEqual(["new"]);
     expect(env.db.discoverFts("routing", 10, true).map((row) => row.id)).toEqual(["new"]);
-    expect(env.db.getAllEmbeddings(true).map((row) => row.id)).toEqual(["new"]);
+    expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL, true).map((row) => row.id)).toEqual(["new"]);
     expect((await recall("routing", { gnosysDb: env.db, limit: 10 })).memories.map((row) => row.id)).toEqual(["new", "archive"]);
     expect(formatSearchStatus({ status: "active", modified: "2026-10-06", superseded_by: "new" })).toBe("[superseded; 2026-10-06; superseded by new]");
   });
