@@ -136,14 +136,10 @@ export class GnosysEmbeddings {
     })).sort((a, b) => a.length - b.length);
     const results: Float32Array[] = new Array(texts.length);
     try {
-      for (let i = 0; i < order.length;) {
-        const batch: typeof order = [];
-        while (i < order.length && batch.length < 32 && (batch.length + 1) * order[i].length <= 8192) {
-          batch.push(order[i++]);
-        }
-        const output = await pipeline(batch.map((item) => item.text), { pooling: model.pooling, normalize: true });
-        const vectors = z.array(z.array(z.number().finite()).length(model.dims)).length(batch.length).parse(output.tolist());
-        batch.forEach((item, index) => { results[item.index] = new Float32Array(vectors[index]); });
+      for (const item of order) {
+        const output = await pipeline([item.text], { pooling: model.pooling, normalize: true });
+        const [vector] = z.array(z.array(z.number().finite()).length(model.dims)).length(1).parse(output.tolist());
+        results[item.index] = new Float32Array(vector);
       }
       return results;
     } catch (error) {

@@ -7,7 +7,7 @@ import { GnosysEmbeddings } from "../lib/embeddings.js";
 import { GnosysHybridSearch } from "../lib/hybridSearch.js";
 import { GnosysResolver } from "../lib/resolver.js";
 import { GnosysSearch } from "../lib/search.js";
-import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL } from "../lib/embeddingModels.js";
+import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL, type EmbeddingModelId } from "../lib/embeddingModels.js";
 import { backfillCentralDbEmbeddings } from "../lib/embedDb.js";
 import { cleanupTestEnv, createTestEnv, makeMemory, type TestEnv } from "./_helpers.js";
 
@@ -205,15 +205,15 @@ it("does not save stale inference after a memory changes", async () => {
   expect(env.db.getMemory("edited")?.content).toBe("After");
 });
 
-it("preserves chunks when unchanged content is re-saved without an embedding", () => {
+it.each<EmbeddingModelId>([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL])("preserves two %s chunks when unchanged content is re-saved without an embedding", (modelId) => {
   const memory = makeMemory({ id: "resaved", content: "Two chunks" });
   env.db.insertMemory(memory);
-  env.db.replaceEmbeddingChunks("resaved", DEFAULT_EMBEDDING_MODEL, [vector(1, 0), vector(0, 1)]);
+  env.db.replaceEmbeddingChunks("resaved", modelId, [vector(1, 0), vector(0, 1)]);
   env.db.insertMemory(memory);
   expect(env.db.getMemoryEmbeddingChunks("resaved")).toEqual({
-    modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)],
+    modelId, vectors: [vector(1, 0), vector(0, 1)],
   });
-  expect(env.db.getEmbedding("resaved")).toBeNull();
+  expect(env.db.getEmbedding("resaved")).toEqual(modelId === MINILM_MODEL ? vector(1, 0) : null);
   env.db.insertMemory({ ...memory, content: "Changed" });
   expect(env.db.getMemoryEmbeddingChunks("resaved")).toBeNull();
   expect(env.db.getEmbedding("resaved")).toBeNull();

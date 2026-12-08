@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GnosysEmbeddings } from "../lib/embeddings.js";
-import { DEFAULT_EMBEDDING_MODEL, EMBEDDING_MODELS, MINILM_MODEL } from "../lib/embeddingModels.js";
-import { cleanupTestEnv, createTestEnv, type TestEnv } from "./_helpers.js";
+import { DEFAULT_EMBEDDING_MODEL, EMBEDDING_MODELS, MINILM_MODEL, type EmbeddingModelId } from "../lib/embeddingModels.js";
+import { backfillCentralDbEmbeddings, embeddingText } from "../lib/embedDb.js";
+import { cleanupTestEnv, createTestEnv, makeMemory, type TestEnv } from "./_helpers.js";
 
 const runtime = vi.hoisted(() => {
   const encode = (text: string) => Array.from(text, (char) => char.codePointAt(0)!);
@@ -14,7 +15,9 @@ const runtime = vi.hoisted(() => {
   });
   const run = Object.assign(vi.fn(async (texts: string[], _options: unknown) => ({
     tolist: () => run.tokenizer(texts, { padding: true, truncation: true, max_length: 8192 }).map((ids: number[]) =>
-      [ids[0] ?? 0, ids.at(-1) ?? 0, ids.length, ...Array<number>(381).fill(0)]),
+      [ids[0] ?? 0, ids.at(-1) ?? 0, ids.length,
+        texts.length > 1 ? texts.reduce((sum, text) => sum + text.length, 0) * 500 : 0,
+        ...Array<number>(380).fill(0)]),
   })), { tokenizer });
   return { tokenizer, run, load: vi.fn(async () => run), env: {} };
 });
@@ -38,7 +41,7 @@ describe("tokenizer chunking and bounded inference", () => {
       [4096, 5117, 1022], [4990, 6011, 1022], [5884, 6095, 212],
     ]);
     expect(runtime.load).toHaveBeenCalledWith("feature-extraction", DEFAULT_EMBEDDING_MODEL, { dtype: "q8" });
-    expect(runtime.run.mock.calls.map((call) => call[1])).toEqual([{ pooling: "cls", normalize: true }]);
+    expect(runtime.run.mock.calls.map((call) => call[1])).toEqual(Array(3).fill({ pooling: "cls", normalize: true }));
     expect(runtime.tokenizer.mock.calls[0][1]).toEqual({ padding: true, truncation: true, max_length: 1024 });
     expect(runtime.env).toEqual({ cacheDir: join(env.tmpDir, "cache") });
   });
@@ -50,15 +53,15 @@ describe("tokenizer chunking and bounded inference", () => {
     expect(await embedder.embedBatch([])).toEqual([]);
   });
 
-  it("sorts by token length and caps both padded tokens and item count", async () => {
+  it("sorts by token length and runs one input per inference call", async () => {
     const embedder = new GnosysEmbeddings(env.tmpDir);
     const texts = [...Array<string>(19).fill("x".repeat(2000)), ...Array<string>(33).fill("s")];
     const vectors = await embedder.embedBatch(texts);
     expect(vectors.map((vector) => vector[2])).toEqual([...Array<number>(19).fill(1022), ...Array<number>(33).fill(1)]);
-    expect(runtime.run.mock.calls.map(([batch]) => batch.length)).toEqual([32, 8, 8, 4]);
-    for (const [batch] of runtime.run.mock.calls) {
-      expect(batch.length * Math.max(...batch.map((text) => Math.min(text.length + 2, 1024)))).toBeLessThanOrEqual(8192);
-    }
+    expect(runtime.run.mock.calls.map(([batch]) => batch.length)).toEqual(Array(52).fill(1));
+    expect(runtime.run.mock.calls.map(([batch]) => batch[0].length)).toEqual([
+      ...Array(33).fill(1), ...Array(19).fill(2000),
+    ]);
   });
 
   it("selects MiniLM through gnosys.json with mean pooling and its 512-token window", async () => {
@@ -70,6 +73,34 @@ describe("tokenizer chunking and bounded inference", () => {
     expect(runtime.run.mock.calls[0][1]).toEqual({ pooling: "mean", normalize: true });
     expect(runtime.tokenizer.mock.calls[0][1].max_length).toBe(512);
   });
+});
+
+it.each<EmbeddingModelId>([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL])("stores batch-invariant chunks for mixed memory lengths with %s", async (modelId) => {
+  const embedder = new GnosysEmbeddings(env.tmpDir, modelId);
+  const memories = [
+    makeMemory({ id: "short", title: "Short", content: "Hello" }),
+    makeMemory({ id: "medium", title: "Medium", content: "Different text. ".repeat(12) }),
+    makeMemory({ id: "long", title: "Long", content: "chunk ".repeat(260) }),
+  ];
+  for (const memory of memories) env.db.insertMemory(memory);
+  expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 3, total: 3 });
+  const expectedCounts = modelId === MINILM_MODEL ? [1, 1, 4] : [1, 1, 2];
+  const { chunkTokens, overlap } = EMBEDDING_MODELS[modelId];
+  for (const [index, memory] of memories.entries()) {
+    const stored = env.db.getMemoryEmbeddingChunks(memory.id);
+    expect(stored?.modelId).toBe(modelId);
+    expect(stored?.vectors.length).toBe(expectedCounts[index]);
+    if (!stored) throw new Error("Missing stored chunks");
+    for (const [chunkIndex, buffer] of stored.vectors.entries()) {
+      const start = chunkIndex * (chunkTokens - 2 - overlap);
+      const text = embeddingText(memory).slice(start, start + chunkTokens - 2);
+      const query = await embedder.embed(text);
+      const vector = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4);
+      const dot = vector.reduce((sum, value, i) => sum + value * query[i], 0);
+      const cosine = dot / (Math.hypot(...vector) * Math.hypot(...query));
+      expect(cosine).toBeGreaterThanOrEqual(0.999);
+    }
+  }
 });
 
 it.each([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL] as const)("validates the configured dimensions for %s", async (modelId) => {

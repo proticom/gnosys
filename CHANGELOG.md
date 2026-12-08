@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Default local embeddings to Granite-small q8 with CLS pooling, normalized vectors, tokenizer-based 1,024-token chunks, and 128-token overlap. Length-sorted inference batches use at most 8,192 padded tokens and 32 items. MiniLM remains selectable through `embeddings.model` with mean pooling.
+- Default local embeddings to Granite-small q8 with CLS pooling, normalized vectors, tokenizer-based 1,024-token chunks, and 128-token overlap. Length-sorted inputs use one model call per chunk so q8 vectors do not depend on batch companions. MiniLM remains selectable through `embeddings.model` with mean pooling.
 - Store model-tagged chunk vectors in schema v6. Semantic search ranks each memory by its best matching chunk and never compares different models. Model mismatch and missing optional runtime fall back to keyword search. Hybrid RRF remains k=60.
 - Older installs (7.0.1 and earlier) fall back to keyword search on Granite brains. Only MiniLM vectors populate the legacy embedding column. For older-install compatibility, run `gnosys config set embedding-model Xenova/all-MiniLM-L6-v2` then `gnosys re-embed` before downgrading.
 

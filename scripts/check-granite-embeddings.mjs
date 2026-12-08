@@ -6,7 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const fixture = mkdtempSync(path.join(tmpdir(), "gnosys-granite-cli-"));
@@ -38,10 +38,11 @@ try {
       const pipe = async (texts, options) => {
         if (options.pooling !== (model.startsWith('Xenova/') ? 'mean' : 'cls') || !options.normalize) throw Error('Bad pooling');
         const tokens = pipe.tokenizer(texts, { padding: true, truncation: true });
-        if (tokens.length > 32 || tokens.length * Math.max(...tokens.map(t => t.length + 2)) > 8192) throw Error('Token budget exceeded');
+        const perturbation = tokens.length > 1 ? 1 : 0;
+        const scale = Math.hypot(1, perturbation);
         return { tolist: () => tokens.map(ids => {
           const match = String.fromCodePoint(...ids).includes('NEEDLE');
-          return [match ? 1 : 0, match ? 0 : 1, ...Array(382).fill(0)];
+          return [(match ? 1 : 0) / scale, (match ? 0 : 1) / scale, perturbation / scale, ...Array(381).fill(0)];
         }) };
       };
       pipe.tokenizer = Object.assign((texts, options) => {
@@ -96,6 +97,27 @@ try {
     try { return raw.prepare("SELECT COUNT(*) AS count FROM memories WHERE embedding IS NOT NULL").get().count; }
     finally { raw.close(); }
   }
+  async function checkStoredInvariance(modelId) {
+    const { GnosysEmbeddings } = await import(pathToFileURL(path.join(installed, "dist/lib/embeddings.js")));
+    const { embeddingText } = await import(pathToFileURL(path.join(installed, "dist/lib/embedDb.js")));
+    const embedder = new GnosysEmbeddings(store, modelId);
+    try {
+      const pipeline = await embedder.init();
+      const span = modelId.startsWith("Xenova/") ? 510 : 1022;
+      for (const id of ["late", "other"]) {
+        const tokens = pipeline.tokenizer.encode(embeddingText(db.getMemory(id)), { add_special_tokens: false });
+        const chunks = db.getMemoryEmbeddingChunks(id);
+        assert.equal(chunks.modelId, modelId);
+        for (const [index, buffer] of chunks.vectors.entries()) {
+          const start = index * (span - 128);
+          const text = pipeline.tokenizer.decode(tokens.slice(start, start + span), { skip_special_tokens: true });
+          const query = await embedder.embed(text);
+          const stored = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4);
+          assert(GnosysEmbeddings.cosineSimilarity(query, stored) >= 0.999, `Stored ${modelId} chunk differs from a query embedded alone`);
+        }
+      }
+    } finally { embedder.close(); }
+  }
   const invalid = cli(["config", "set", "embedding-model", "bogus/model"], 1);
   assert.equal(invalid.stderr.trim(), `Invalid embedding model "bogus/model". Allowed models: ${model}, Xenova/all-MiniLM-L6-v2.`);
   const partial = cli(["re-embed", "--limit", "1"]);
@@ -114,6 +136,8 @@ try {
   assert.equal(db.getEmbeddingCount(), 2);
   assert.equal(db.countMemoriesMissingEmbedding(), 0);
   assert.equal(legacyCount(), 0);
+  assert.match(cli(["re-embed", "--all"]).stdout, /Re-embed complete: 2\/2/);
+  await checkStoredInvariance(model);
   const runtimeSource = readFileSync(path.join(fakeRuntime, "index.js"), "utf8");
   const chunks = db.getEmbeddingChunks(model);
   writeFileSync(path.join(fakeRuntime, "index.js"), `throw new Error("Cannot find package '@huggingface/transformers'");`);
@@ -144,8 +168,9 @@ try {
   assert.deepEqual(db.getEmbedding("late"), db.getMemoryEmbeddingChunks("late").vectors[0]);
   assert.equal(db.getEmbeddingChunks("Xenova/all-MiniLM-L6-v2").filter(c => c.id === "late").length, 4);
   assert.match(cli(["re-embed", "--all"]).stdout, /Re-embed complete: 2\/2/);
+  await checkStoredInvariance("Xenova/all-MiniLM-L6-v2");
   cli(["re-embed", "--limit", "0"], 1);
-  process.stdout.write("Granite CLI smoke passed: chunk search, progress, resume, model switch, fallback, and coverage.\n");
+  process.stdout.write("Granite CLI smoke passed: batch invariance, chunk search, progress, resume, model switch, fallback, and coverage.\n");
 } finally {
   db?.close();
   rmSync(fixture, { recursive: true, force: true });
