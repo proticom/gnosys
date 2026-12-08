@@ -8,6 +8,7 @@ try {
 }
 import path from "path";
 import fs from "fs/promises";
+import { create as createDomain } from "node:domain";
 import { enableWAL } from "./lock.js";
 import { EmbeddingUnavailableError, embeddingFailureMessage } from "./embeddingHealth.js";
 
@@ -17,7 +18,9 @@ import { EMBEDDING_MODELS, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingV
 
 type Pipeline = {
   (texts: string[], options: { pooling: "cls" | "mean"; normalize: boolean }): Promise<{ tolist(): unknown }>;
+  dispose?(): Promise<unknown>;
   tokenizer: {
+    (texts: string[], options: Record<string, unknown>): unknown;
     encode(text: string, options: { add_special_tokens: false }): number[];
     decode(tokens: number[], options: { skip_special_tokens: true }): string;
   };
@@ -61,7 +64,25 @@ export class GnosysEmbeddings {
       throw new EmbeddingUnavailableError(embeddingFailureMessage(error));
     }
     transformers.env.cacheDir = cacheDir;
-    const pipeline = await transformers.pipeline("feature-extraction", modelId, { dtype: EMBEDDING_MODELS[modelId].dtype });
+    const pipeline = await new Promise<Pipeline>((resolve, reject) => {
+      const loading = createDomain();
+      let failed = false;
+      const fail = (error: unknown) => { failed = true; reject(error); };
+      loading.on("error", fail);
+      loading.run(() => {
+        transformers.pipeline("feature-extraction", modelId, { dtype: EMBEDDING_MODELS[modelId].dtype })
+          .then((pipeline: Pipeline) => {
+            setImmediate(() => {
+              if (failed) {
+                void pipeline.dispose?.().catch(fail);
+                return;
+              }
+              loading.off("error", fail);
+              resolve(pipeline);
+            });
+          }, fail);
+      });
+    });
     // transformers.js feature-extraction omits max_length; its tokenizer accepts it.
     pipeline.tokenizer = new Proxy(pipeline.tokenizer, {
       apply(target, receiver, [texts, options]) {

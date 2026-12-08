@@ -80,7 +80,7 @@ it.each<EmbeddingModelId>([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL])("stores batch
   const memories = [
     makeMemory({ id: "short", title: "Short", content: "Hello" }),
     makeMemory({ id: "medium", title: "Medium", content: "Different text. ".repeat(12) }),
-    makeMemory({ id: "long", title: "Long", content: "🌱hunk ".repeat(260) }),
+    makeMemory({ id: "long", title: "Long", content: "🌱a🌷b🌻c".repeat(260) }),
   ];
   for (const memory of memories) env.db.insertMemory(memory);
   expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 3, total: 3 });

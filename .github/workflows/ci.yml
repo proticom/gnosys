@@ -39,6 +39,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify embedding runtime installation
+        run: npm ls @huggingface/transformers
+
       - name: Audit dependencies
         run: npm audit --audit-level=high
 
@@ -149,8 +152,8 @@ jobs:
     env:
       GNOSYS_REAL_MODEL_TEST: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.18.1"
       - name: Isolate test homes
@@ -163,7 +166,7 @@ jobs:
             echo "GNOSYS_CACHE_DIR=$RUNNER_TEMP/gnosys-model-cache"
           } >> "$GITHUB_ENV"
       - name: Cache fp32 models
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gnosys-model-cache
           key: gnosys-models-${{ runner.os }}-${{ runner.arch }}-onnx-community-granite-embedding-small-english-r2-ONNX-Xenova-all-MiniLM-L6-v2-fp32-v1
