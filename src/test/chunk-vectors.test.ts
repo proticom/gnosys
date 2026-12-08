@@ -194,6 +194,20 @@ it("does not save stale inference after a memory changes", async () => {
   expect(env.db.getMemory("edited")?.content).toBe("After");
 });
 
+it("preserves chunks when unchanged content is re-saved without an embedding", () => {
+  const memory = makeMemory({ id: "resaved", content: "Two chunks" });
+  env.db.insertMemory(memory);
+  env.db.replaceEmbeddingChunks("resaved", DEFAULT_EMBEDDING_MODEL, [vector(1, 0), vector(0, 1)]);
+  env.db.insertMemory(memory);
+  expect(env.db.getMemoryEmbeddingChunks("resaved")).toEqual({
+    modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)],
+  });
+  expect(env.db.getEmbedding("resaved")).toEqual(vector(1, 0));
+  env.db.insertMemory({ ...memory, content: "Changed" });
+  expect(env.db.getMemoryEmbeddingChunks("resaved")).toBeNull();
+  expect(env.db.getEmbedding("resaved")).toBeNull();
+});
+
 it("preserves model-tagged chunks across upserts, push, pull, and metadata-only sync", async () => {
   const { RemoteSync } = await import("../lib/remote.js");
   const remote = await createTestEnv("chunk-remote");

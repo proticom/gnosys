@@ -37,7 +37,6 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        # Optional deps (@huggingface/transformers) are needed for tsc types; master got them implicitly via the old better-sqlite3 install step.
         run: npm ci
 
       - name: Audit dependencies
@@ -51,6 +50,9 @@ jobs:
 
       - name: Check embedding fallback
         run: node scripts/check-embedding-fallback.mjs
+
+      - name: Check Granite embeddings
+        run: node scripts/check-granite-embeddings.mjs
 
       - name: Run tests
         run: npm test
@@ -192,8 +194,11 @@ jobs:
           node-version: "24.18.1"
           cache: npm
 
-      - run: npm ci
-      - run: npm run build
+      - name: Build without optional dependencies
+        run: |
+          h=$(mktemp -d)
+          export HOME="$h" GNOSYS_HOME="$h/.gnosys"
+          npm ci --omit=optional && npm run build
 
       - name: Local storage round trip
         run: node scripts/test-ci-scenarios.mjs local-storage

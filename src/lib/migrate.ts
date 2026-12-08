@@ -190,9 +190,11 @@ export async function migrate(
 
       let embCount = 0;
       for (const row of rows) {
+        const modelId = EmbeddingModelIdSchema.safeParse(row.model_id);
+        if (!modelId.success) continue;
         const matchingMemory = memories.find((m) => m.relativePath === row.file_path);
         if (matchingMemory) {
-          db.replaceEmbeddingChunks(matchingMemory.frontmatter.id, EmbeddingModelIdSchema.parse(row.model_id), [row.embedding]);
+          db.replaceEmbeddingChunks(matchingMemory.frontmatter.id, modelId.data, [row.embedding]);
           embCount++;
         }
       }

@@ -87,9 +87,15 @@ gnosys re-embed
 MiniLM uses mean pooling, normalization, and 512-token windows with 128-token
 overlap. To switch back, set `embedding-model` to the Granite repository ID above.
 The central DB stores model IDs and dimensions in `memory_chunk_vectors` and
-mirrors the first chunk into `memories.embedding` for coverage readers. Content
+mirrors the first chunk into `memories.embedding` for legacy readers. Content
 changes invalidate those vectors. Unlabelled vectors imported from older project
 bundles require `re-embed`. Local Web KB exports keep their explicit MiniLM model.
+Doctor, dashboard and Dream report matched, mismatched and missing coverage for
+the configured model. Dream leaves model migration to `gnosys re-embed`.
+
+Downgrading to 7.0.1 with a schema-v6 brain wipes chunk vectors when a memory is
+re-saved and leaves search keyword-only. After upgrading again, run
+`gnosys re-embed` to restore semantic search.
 
 ## What you get
 

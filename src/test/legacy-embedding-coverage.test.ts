@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { join } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { GnosysEmbeddings } from "../lib/embeddings.js";
 import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL } from "../lib/embeddingModels.js";
 import { GnosysHybridSearch } from "../lib/hybridSearch.js";
@@ -61,6 +63,59 @@ it("runs legacy semantic search when indexed vectors match, ignoring missing and
   expect(result.results.map((hit) => [hit.memoryId, hit.sources, hit.score])).toEqual([
     ["converted", ["semantic"], 1], ["old", ["semantic"], 0],
   ]);
+});
+
+it("reads a legacy database without changing its bytes and migrates it on the next write", async () => {
+  embeddings.close();
+  legacy.close();
+  const dbPath = join(env.tmpDir, ".config", "embeddings.db");
+  rmSync(dbPath);
+  const fixture = new DatabaseSync(dbPath);
+  fixture.exec("CREATE TABLE embeddings (file_path TEXT PRIMARY KEY, embedding BLOB NOT NULL, content_hash TEXT NOT NULL, updated_at TEXT NOT NULL)");
+  fixture.prepare("INSERT INTO embeddings VALUES (?, ?, ?, ?)").run("decisions/old.md", Buffer.from(new Float32Array([1, 0]).buffer), "old", "2026-12-07");
+  fixture.close();
+  const before = readFileSync(dbPath);
+
+  expect(embeddings.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL, search.getEmbeddingVisibility(true))).toEqual({ matched: 0, mismatched: 1 });
+  const hybrid = new GnosysHybridSearch(search, embeddings, resolver, env.tmpDir);
+  const outcome = await hybrid.searchWithStatus("Authentication", 10, "hybrid");
+  expect(outcome.kind).toBe("keyword-fallback");
+  expect(outcome.results.map((hit) => hit.memoryId).sort()).toEqual(["converted", "missing", "old"]);
+  vi.spyOn(embeddings, "getModelId").mockResolvedValue(MINILM_MODEL);
+  vi.spyOn(embeddings, "embed").mockResolvedValue(new Float32Array([1, 0]));
+  const semantic = await hybrid.searchWithStatus("unrelated", 10, "semantic");
+  expect(semantic.kind).toBe("requested");
+  expect(semantic.results.map((hit) => [hit.memoryId, hit.score])).toEqual([["old", 1]]);
+  embeddings.close();
+  expect(readFileSync(dbPath)).toEqual(before);
+  expect(legacy.getAllEmbeddings(MINILM_MODEL).map((row) => row.filePath)).toEqual(["decisions/old.md"]);
+
+  embeddings.storeEmbedding("decisions/converted.md", new Float32Array([0, 1]), "converted");
+  embeddings.close();
+  expect(legacy.getAllEmbeddings(MINILM_MODEL).map((row) => row.filePath)).toEqual(["decisions/old.md"]);
+  expect(legacy.getAllEmbeddings(DEFAULT_EMBEDDING_MODEL).map((row) => row.filePath)).toEqual(["decisions/converted.md"]);
+  const updated = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    expect(updated.prepare("SELECT file_path, model_id FROM embeddings ORDER BY file_path").all()).toEqual([
+      { file_path: "decisions/converted.md", model_id: DEFAULT_EMBEDDING_MODEL },
+      { file_path: "decisions/old.md", model_id: MINILM_MODEL },
+    ]);
+  } finally { updated.close(); }
+});
+
+it("migrates known embedding models after an unknown model row", async () => {
+  embeddings.storeEmbedding("decisions/missing.md", new Float32Array([1, 0]), "missing");
+  embeddings.close();
+  legacy.close();
+  const fixture = new DatabaseSync(join(env.tmpDir, ".config", "embeddings.db"));
+  fixture.prepare("UPDATE embeddings SET model_id = 'unknown/model' WHERE file_path = ?").run("decisions/converted.md");
+  fixture.close();
+  const { migrate } = await import("../lib/migrate.js");
+  const stats = await migrate(env.tmpDir);
+  expect(stats.memoriesMigrated).toBe(3);
+  expect(env.db.getMemoryEmbeddingChunks("converted")).toBeNull();
+  expect(env.db.getMemoryEmbeddingChunks("old")).toEqual({ modelId: MINILM_MODEL, vectors: [Buffer.from(new Float32Array([0, 1]).buffer)] });
+  expect(env.db.getMemoryEmbeddingChunks("missing")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [Buffer.from(new Float32Array([1, 0]).buffer)] });
 });
 
 it.each(["archived", "superseded"] as const)("excludes %s legacy mismatches only with activeOnly", async (status) => {

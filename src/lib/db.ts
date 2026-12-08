@@ -1140,7 +1140,9 @@ export class GnosysDB {
            attachment_data, attachment_mime, attachment_name,
            project_id, scope)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET ${[...MEMORY_COLUMNS].map((column) => `${column} = excluded.${column}`).join(", ")}
+        ON CONFLICT(id) DO UPDATE SET ${[...MEMORY_COLUMNS].map((column) => column === "embedding"
+          ? "embedding = CASE WHEN excluded.embedding IS NULL THEN memories.embedding ELSE excluded.embedding END"
+          : `${column} = excluded.${column}`).join(", ")}
       `);
 
       stmt.run(

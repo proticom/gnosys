@@ -25,6 +25,7 @@ type Pipeline = {
 
 export class GnosysEmbeddings {
   private db: any = null;
+  private modelColumn = "model_id";
   private searchIndexPath: string | null = null;
   private modelId: EmbeddingModelId | undefined;
   private initialization: Promise<Pipeline> | null = null;
@@ -71,31 +72,29 @@ export class GnosysEmbeddings {
   }
 
   openDb(): any {
-    if (this.db) return this.db;
+    if (this.db && this.modelColumn === "model_id") return this.db;
     if (!Database) return null;
 
-    const dbPath = path.join(this.storePath, ".config", "embeddings.db");
-    try {
-      this.db = new Database(dbPath);
-      enableWAL(this.db);
-    } catch {
-      // Fallback to in-memory
-      this.db = new Database(":memory:");
+    if (!this.db) {
+      const dbPath = path.join(this.storePath, ".config", "embeddings.db");
+      try {
+        this.db = new Database(dbPath);
+      } catch {
+        this.db = new Database(":memory:");
+      }
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS embeddings (
+          file_path TEXT PRIMARY KEY,
+          embedding BLOB NOT NULL,
+          content_hash TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}'
+        );
+      `);
     }
-
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS embeddings (
-        file_path TEXT PRIMARY KEY,
-        embedding BLOB NOT NULL,
-        content_hash TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-    `);
 
     const columns = prepare(this.db, "PRAGMA table_info(embeddings)").all() as Array<{ name: string }>;
-    if (!columns.some((column) => column.name === "model_id")) {
-      this.db.exec(`ALTER TABLE embeddings ADD COLUMN model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}'`);
-    }
+    this.modelColumn = columns.some((column) => column.name === "model_id") ? "model_id" : `'${MINILM_MODEL}'`;
     return this.db;
   }
 
@@ -154,6 +153,11 @@ export class GnosysEmbeddings {
 
   storeEmbedding(filePath: string, embedding: Float32Array, contentHash: string): void {
     const db = this.openDb();
+    if (this.modelColumn !== "model_id") {
+      db.exec(`ALTER TABLE embeddings ADD COLUMN model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}'`);
+      this.modelColumn = "model_id";
+    }
+    enableWAL(db);
     const buffer = Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength);
     prepare(db, 
       "INSERT OR REPLACE INTO embeddings (file_path, embedding, content_hash, updated_at, model_id) VALUES (?, ?, ?, ?, ?)"
@@ -171,6 +175,7 @@ export class GnosysEmbeddings {
 
   getEmbeddingCoverage(modelId: EmbeddingModelId, visibility: EmbeddingVisibility): EmbeddingCoverage {
     const db = this.openDb();
+    const modelColumn = this.modelColumn === "model_id" ? "e.model_id" : this.modelColumn;
     if (visibility.kind === "index") {
       if (this.searchIndexPath !== visibility.path) {
         if (this.searchIndexPath) db.exec("DETACH DATABASE search_index");
@@ -178,22 +183,22 @@ export class GnosysEmbeddings {
         this.searchIndexPath = visibility.path;
       }
       return prepare(db, `
-        SELECT COUNT(*) FILTER (WHERE e.model_id = ?) AS matched,
-          COUNT(*) FILTER (WHERE e.model_id <> ?) AS mismatched
+        SELECT COUNT(*) FILTER (WHERE ${modelColumn} = ?) AS matched,
+          COUNT(*) FILTER (WHERE ${modelColumn} <> ?) AS mismatched
         FROM search_index.search_metadata m JOIN embeddings e ON e.file_path = m.relative_path
         ${visibility.activeOnly ? "WHERE COALESCE(m.status, 'active') = 'active' AND m.tier = 'active' AND NULLIF(m.superseded_by, '') IS NULL" : ""}
       `).get(modelId, modelId) as EmbeddingCoverage;
     }
     return prepare(db, `
-      SELECT COUNT(*) FILTER (WHERE e.model_id = ?) AS matched,
-        COUNT(*) FILTER (WHERE e.model_id <> ?) AS mismatched
+      SELECT COUNT(*) FILTER (WHERE ${modelColumn} = ?) AS matched,
+        COUNT(*) FILTER (WHERE ${modelColumn} <> ?) AS mismatched
       FROM json_each(?) p JOIN embeddings e ON e.file_path = p.value
     `).get(modelId, modelId, visibility.json) as EmbeddingCoverage;
   }
 
   getAllEmbeddings(modelId?: EmbeddingModelId): { filePath: string; embedding: Float32Array; contentHash: string }[] {
     const db = this.openDb();
-    const rows = prepare(db, "SELECT file_path, embedding, content_hash, model_id FROM embeddings").all() as {
+    const rows = prepare(db, `SELECT file_path, embedding, content_hash, ${this.modelColumn} AS model_id FROM embeddings`).all() as {
       file_path: string;
       embedding: Buffer;
       content_hash: string;
