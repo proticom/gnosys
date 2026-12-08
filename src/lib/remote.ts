@@ -1,19 +1,5 @@
+import { embeddingText } from "./embedDb.js";
 import { sqliteErrorCode } from "./sqliteError.js";
-/**
- * Gnosys Remote Sync — multi-machine database synchronization
- *
- * v13 adds master/client roles, JSON staging, snapshots, and ingest sweeps
- * (see syncStaging.ts, syncIngest.ts, syncSnapshot.ts, syncClient.ts).
- * Known limitations: docs/multi-machine-sync-v13.md
- *
- * Legacy hybrid sync strategy (pre-v13 configure):
- * - Local DB acts as a fast working cache
- * - Remote DB (typically NAS) is the canonical source of truth
- * - Reads always hit local for speed
- * - Writes go to local + queued for remote push
- * - Conflict detection via per-memory `modified` timestamps
- * - Skip-and-flag for auto sync; AI-mediated resolution for conflicts
- */
 
 import { existsSync, statSync, mkdirSync, writeFileSync, unlinkSync } from "fs";
 import os from "os";
@@ -21,6 +7,20 @@ import * as path from "path";
 import { GnosysDB, type DbMemory } from "./db.js";
 import { readMachineConfig, writeMachineConfig } from "./machineConfig.js";
 import type { ProgressCallback } from "./progress.js";
+
+function copyMemory(source: GnosysDB, target: GnosysDB, memory: DbMemory): void {
+  const original = source.getMemory(memory.id);
+  const existing = target.getMemory(memory.id);
+  const sourceChunks = original && embeddingText(original) === embeddingText(memory)
+    ? source.getMemoryEmbeddingChunks(memory.id) : null;
+  const targetChunks = existing && embeddingText(existing) === embeddingText(memory)
+    ? target.getMemoryEmbeddingChunks(memory.id) : null;
+  const chunks = sourceChunks ?? targetChunks;
+  target.transaction(() => {
+    target.insertMemory({ ...memory, embedding: null });
+    if (chunks) target.replaceEmbeddingChunks(memory.id, chunks.modelId, chunks.vectors);
+  });
+}
 
 const META_REMOTE_PATH = "remote_path";
 const META_REMOTE_MODE = "remote_mode";
@@ -515,9 +515,8 @@ export class RemoteSync {
       const remote = remoteDb.getMemory(local.id);
 
       if (!remote) {
-        // Memory only exists locally — push
         try {
-          remoteDb.insertMemory(local);
+          copyMemory(this.localDb, remoteDb, local);
           result.pushed++;
         } catch (err) {
           result.errors.push(`Failed to push ${local.id}: ${(err as Error).message}`);
@@ -529,10 +528,9 @@ export class RemoteSync {
       const remoteChangedSinceSync = remote.modified > lastSync;
 
       if (!remoteChangedSinceSync) {
-        // Remote unchanged — push local
         if (local.modified > remote.modified) {
           try {
-            remoteDb.insertMemory(local);
+            copyMemory(this.localDb, remoteDb, local);
             result.pushed++;
           } catch (err) {
             result.errors.push(`Failed to push ${local.id}: ${(err as Error).message}`);
@@ -548,10 +546,9 @@ export class RemoteSync {
           continue;
         }
         if (strategy === "newer-wins") {
-          // Take whichever is newer
           if (local.modified > remote.modified) {
             try {
-              remoteDb.insertMemory(local);
+              copyMemory(this.localDb, remoteDb, local);
               result.pushed++;
             } catch (err) {
               result.errors.push(`Failed to push ${local.id}: ${(err as Error).message}`);
@@ -589,7 +586,7 @@ export class RemoteSync {
       const local = this.localDb.getMemory(item.memory_id);
       if (!local) continue;
       try {
-        remoteDb.insertMemory(local);
+        copyMemory(this.localDb, remoteDb, local);
         this.localDb.markPendingSyncComplete(item.id);
         result.pushed++;
       } catch (err) {
@@ -653,9 +650,8 @@ export class RemoteSync {
       const local = this.localDb.getMemory(remote.id);
 
       if (!local) {
-        // Memory only exists on remote — pull
         try {
-          this.localDb.insertMemory(remote);
+          copyMemory(remoteDb, this.localDb, remote);
           result.pulled++;
         } catch (err) {
           result.errors.push(`Failed to pull ${remote.id}: ${(err as Error).message}`);
@@ -663,21 +659,17 @@ export class RemoteSync {
         continue;
       }
 
-      // Both exist — compare timestamps
       if (remote.modified > local.modified && local.modified <= lastSync) {
-        // Remote newer, local unchanged since last sync — pull
         try {
-          this.localDb.insertMemory(remote);
+          copyMemory(remoteDb, this.localDb, remote);
           result.pulled++;
         } catch (err) {
           result.errors.push(`Failed to pull ${remote.id}: ${(err as Error).message}`);
         }
       } else if (remote.modified > local.modified && local.modified > lastSync) {
-        // Both modified — conflict
         if (strategy === "newer-wins") {
-          // Remote is already newer — pull it
           try {
-            this.localDb.insertMemory(remote);
+            copyMemory(remoteDb, this.localDb, remote);
             result.pulled++;
           } catch (err) {
             result.errors.push(`Failed to pull ${remote.id}: ${(err as Error).message}`);
@@ -778,17 +770,14 @@ export class RemoteSync {
 
     try {
       if (choice === "local" && local) {
-        // Push local to remote, mark resolved
         const updated = { ...local, modified: new Date().toISOString() };
-        remoteDb.insertMemory(updated);
-        this.localDb.insertMemory(updated);
+        copyMemory(this.localDb, remoteDb, updated);
+        copyMemory(remoteDb, this.localDb, updated);
       } else if (choice === "remote" && remote) {
-        // Pull remote to local
         const updated = { ...remote, modified: new Date().toISOString() };
-        this.localDb.insertMemory(updated);
-        remoteDb.insertMemory(updated);
+        copyMemory(remoteDb, this.localDb, updated);
+        copyMemory(this.localDb, remoteDb, updated);
       } else if (choice === "merged" && mergedMemory) {
-        // Use the merged content (must include id, title, content at minimum)
         const base = local || remote;
         if (!base) return { ok: false, error: "No base memory found" };
         const merged: DbMemory = {
@@ -796,8 +785,8 @@ export class RemoteSync {
           ...mergedMemory,
           modified: new Date().toISOString(),
         } as DbMemory;
-        this.localDb.insertMemory(merged);
-        remoteDb.insertMemory(merged);
+        copyMemory(remoteDb, this.localDb, merged);
+        copyMemory(this.localDb, remoteDb, merged);
       } else {
         return { ok: false, error: `Invalid choice: ${choice}` };
       }
@@ -835,7 +824,7 @@ export class RemoteSync {
     const memories = this.localDb.getAllMemories();
     for (const mem of memories) {
       try {
-        remoteDb.insertMemory(mem);
+        copyMemory(this.localDb, remoteDb, mem);
         copied++;
       } catch (err) {
         errors.push(`Failed to copy ${mem.id}: ${(err as Error).message}`);

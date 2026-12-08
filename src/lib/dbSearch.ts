@@ -1,14 +1,4 @@
-/**
- * Gnosys DB Search Adapter — bridges GnosysDB to existing search interfaces.
- *
- * When gnosys.db is migrated and available, this adapter replaces:
- *   - GnosysSearch (FTS5 keyword search)
- *   - GnosysEmbeddings (vector cosine similarity)
- *   - GnosysArchive (search in archived memories)
- *
- * Implements the same result types so consumers (recall, hybridSearch, ask)
- * work without modification.
- */
+import { DEFAULT_EMBEDDING_MODEL, embeddingMismatchMessage, type EmbeddingModelId } from "./embeddingModels.js";
 
 import { isVisibleInProject, type GnosysDB, type DbMemory, type ProjectVisibility } from "./db.js";
 import type { SearchResult, DiscoverResult } from "./search.js";
@@ -80,12 +70,20 @@ export class GnosysDbSearch {
     embedQuery?: (text: string) => Promise<Float32Array>,
     activeOnly: boolean = false,
     visibility?: ProjectVisibility,
+    modelId: EmbeddingModelId = DEFAULT_EMBEDDING_MODEL,
+    onFallback: (message: string) => void = (message) => console.error(`Gnosys: ${message}`),
+    onNoEmbeddings?: () => void,
   ): Promise<HybridSearchResult[]> {
-    // Check if we have embeddings for semantic/hybrid
-    const hasEmbeddings = this.db.getEmbeddingCount() > 0;
-    if ((mode === "hybrid" || mode === "semantic") && !hasEmbeddings) {
-      if (mode === "semantic") return [];
-      mode = "keyword";
+    if (mode !== "keyword") {
+      const coverage = this.db.getEmbeddingCoverage(modelId, activeOnly, visibility);
+      if (coverage.mismatched > 0) {
+        onFallback(embeddingMismatchMessage(modelId, coverage.mismatched));
+        mode = "keyword";
+      } else if (coverage.matched === 0) {
+        onNoEmbeddings?.();
+        if (mode === "semantic") return [];
+        mode = "keyword";
+      }
     }
 
     const candidateLimit = limit * 2;
@@ -94,11 +92,11 @@ export class GnosysDbSearch {
     if (mode === "keyword") {
       results = this.keywordSearch(query, candidateLimit, activeOnly, visibility);
     } else if (mode === "semantic" && embedQuery) {
-      results = await this.semanticSearch(query, candidateLimit, embedQuery, activeOnly, visibility);
+      results = await this.semanticSearch(query, candidateLimit, embedQuery, activeOnly, visibility, modelId);
     } else if (mode === "hybrid" && embedQuery) {
       const [kw, sem] = await Promise.all([
         this.keywordSearch(query, candidateLimit, activeOnly, visibility),
-        this.semanticSearch(query, candidateLimit, embedQuery, activeOnly, visibility),
+        this.semanticSearch(query, candidateLimit, embedQuery, activeOnly, visibility, modelId),
       ]);
       results = this.rrfFusion(kw, sem, candidateLimit);
     } else {
@@ -165,16 +163,17 @@ export class GnosysDbSearch {
     embedQuery: (text: string) => Promise<Float32Array>,
     activeOnly: boolean,
     visibility: ProjectVisibility | undefined,
+    modelId: EmbeddingModelId,
   ): Promise<HybridSearchResult[]> {
     const queryVec = await embedQuery(query);
-    const allEmbeddings = this.db.getAllEmbeddings(activeOnly, visibility);
-
-    const scored: Array<{ id: string; similarity: number }> = [];
+    const allEmbeddings = this.db.getEmbeddingChunks(modelId, activeOnly, visibility);
+    const best = new Map<string, number>();
     for (const entry of allEmbeddings) {
-      const vec = bufferToFloat32(entry.embedding);
-      const sim = cosineSimilarity(queryVec, vec);
-      scored.push({ id: entry.id, similarity: sim });
+      if (entry.dims !== queryVec.length) continue;
+      const sim = cosineSimilarity(queryVec, bufferToFloat32(entry.vector));
+      best.set(entry.id, Math.max(best.get(entry.id) ?? -Infinity, sim));
     }
+    const scored = Array.from(best, ([id, similarity]) => ({ id, similarity }));
 
     scored.sort((a, b) => b.similarity - a.similarity);
     const topN = scored.slice(0, limit);

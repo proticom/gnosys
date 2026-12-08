@@ -95,9 +95,9 @@ describe("stdio MCP shutdown", () => {
         });
         const preload = path.join(home, "offline-embeddings.mjs");
         const moduleUrl = pathToFileURL(path.join(PROJECT_ROOT, "dist/lib/embeddings.js")).href;
-        // Keep the persistence regression independent of model downloads.
+
         writeFileSync(preload, `import { GnosysEmbeddings } from ${JSON.stringify(moduleUrl)};
-GnosysEmbeddings.prototype.embed = async () => new Float32Array(384).fill(1);\n`);
+GnosysEmbeddings.prototype.embedChunks = async () => [[new Float32Array(384).fill(1)]];\n`);
         args = ["--import", preload, ...args];
       }
       if (options.fault) {
@@ -259,7 +259,7 @@ registerHooks({ load(url, context, nextLoad) {
     try {
       expect(db.getAllMemories().map(memory => memory.title)).toContain(marker);
       if (instance.stderr.includes("Write-time embeddings: enabled")) {
-        expect(db.getAllEmbeddings().length).toBe(1);
+        expect(db.getEmbeddingCount()).toBe(1);
       }
     } finally {
       db.close();

@@ -5,12 +5,13 @@ import type { GnosysResolver } from "./resolver.js";
 import { GnosysDB } from "./db.js";
 import {
   loadConfig,
-  DEFAULT_CONFIG,
   resolveTaskModel,
   ALL_PROVIDERS,
   getProviderModel,
 } from "./config.js";
 import { getLLMProvider, isProviderAvailable } from "./llm.js";
+import { getGnosysHome } from "./paths.js";
+import type { EmbeddingCoverage, EmbeddingModelId } from "./embeddingModels.js";
 
 type GetResolver = () => Promise<GnosysResolver>;
 
@@ -68,7 +69,7 @@ export interface DoctorReport {
     status: "migrated" | "not_migrated" | "unavailable" | "not_initialized";
     schemaVersion: number | null;
     memories: { active: number; archived: number; total: number } | null;
-    embeddings: { embedded: number; total: number; missing: number; percent: number } | null;
+    embeddings: (EmbeddingCoverage & { model: EmbeddingModelId; embedded: number; total: number; missing: number; percent: number }) | null;
   };
   stores: Array<{ label: string; path: string; memories: number }>;
   archive: { status: "ok" | "unavailable" | "not_initialized"; archived: number | null; dbSizeMB: number | null; oldest: string | null; newest: string | null } | null;
@@ -112,6 +113,7 @@ export async function runDoctorCommand(
 async function collectDoctorReport(getResolver: GetResolver, opts: DoctorCommandOptions): Promise<DoctorReport> {
   const resolver = await getResolver();
   const stores = resolver.getStores();
+  const cfg = await loadConfig(stores[0]?.path ?? getGnosysHome());
 
   const { checkEmbeddingRuntime } = await import("./embeddingHealth.js");
   const runtime = await checkEmbeddingRuntime();
@@ -162,12 +164,13 @@ async function collectDoctorReport(getResolver: GetResolver, opts: DoctorCommand
       centralDb.status = "migrated";
       centralDb.schemaVersion = db.getSchemaVersion();
       centralDb.memories = db.getMemoryCount();
-      const embedded = db.getEmbeddingCount();
-      const missing = db.countMemoriesMissingEmbedding();
-      const total = embedded + missing;
-      // Floor so 3061 of 3062 reads 99.9%, never a misleading 100.0%.
+      const model = cfg.embeddings.model;
+      const coverage = db.getEmbeddingCoverage(model);
+      const embedded = coverage.matched;
+      const total = centralDb.memories.total;
+      const missing = total - coverage.matched - coverage.mismatched;
       const percent = total === 0 ? 100 : Math.floor((embedded / total) * 1000) / 10;
-      centralDb.embeddings = { embedded, total, missing, percent };
+      centralDb.embeddings = { model, ...coverage, embedded, total, missing, percent };
     } else {
       centralDb.status = db.isAvailable() ? "not_migrated" : "unavailable";
     }
@@ -206,7 +209,6 @@ async function collectDoctorReport(getResolver: GetResolver, opts: DoctorCommand
     }
   }
 
-  const cfg = stores.length > 0 ? await loadConfig(stores[0].path) : DEFAULT_CONFIG;
   const recall: DoctorReport["recall"] = {
     mode: cfg.recall?.aggressive !== false ? "aggressive" : "filtered",
     maxMemories: cfg.recall?.maxMemories ?? 8,
@@ -335,8 +337,12 @@ function renderDoctorReport(r: DoctorReport): string[] {
     out.push(`  Active: ${c.memories.active} | Archived: ${c.memories.archived} | Total: ${c.memories.total}`);
     const e = c.embeddings;
     out.push(`  Embeddings: ${e.embedded} of ${e.total} memories (${e.percent.toFixed(1)}%)`);
-    if (e.missing > 0) {
-      out.push(`  ⚠ ${e.missing} ${e.missing === 1 ? "memory lacks an embedding" : "memories lack embeddings"}. Run gnosys reindex to backfill.`);
+    out.push(`  Model: ${e.model}`);
+    out.push(`  Coverage: ${e.matched} matched, ${e.mismatched} mismatched, ${e.missing} missing`);
+    if (e.mismatched > 0) {
+      out.push("  ⚠ Search stays keyword-only until re-embedding completes. Run gnosys re-embed.");
+    } else if (e.missing > 0) {
+      out.push(`  ⚠ ${e.missing} missing. Run gnosys re-embed to backfill.`);
     }
   } else if (c.status === "not_migrated") {
     out.push("  Status: ✗ not migrated (run gnosys upgrade)");

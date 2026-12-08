@@ -7,7 +7,9 @@ import path from "path";
 const embedBatchMock = vi.hoisted(() => vi.fn());
 vi.mock("@huggingface/transformers", () => ({
   env: {},
-  pipeline: vi.fn().mockResolvedValue(embedBatchMock),
+  pipeline: vi.fn().mockResolvedValue(Object.assign(embedBatchMock, {
+    tokenizer: Object.assign(() => [], { encode: (text: string) => Array.from(text, (_, index) => index), decode: () => "chunk" }),
+  })),
 }));
 
 import {
@@ -177,15 +179,22 @@ describe("buildVectors local provider", () => {
     const storePath = path.join(tmpDir, ".gnosys");
     makeMd("a.md", { id: "local-a", title: "Local A", relevance: "alpha", status: "active" }, "body a");
     makeMd("b.md", { id: "local-b", title: "Local B", relevance: "beta", status: "active" }, "body b");
-    embedBatchMock.mockResolvedValue({ tolist: () => [[0.25, 0.5], [-0.5, 0]] });
+    embedBatchMock.mockImplementation(async (texts: string[]) => ({
+      tolist: () => texts.map((text) => text.startsWith("Local A")
+        ? [0.25, 0.5, ...Array<number>(382).fill(0)]
+        : [-0.5, 0, ...Array<number>(382).fill(0)]),
+    }));
 
     const vectors = await buildVectors(tmpDir, { provider: "local", storePath });
 
-    expect(embedBatchMock).toHaveBeenCalledWith(["Local A\nalpha\nbody a", "Local B\nbeta\nbody b"], { pooling: "mean", normalize: true });
+    expect(embedBatchMock.mock.calls).toEqual([
+      [["Local B\nbeta\nbody b"], { pooling: "mean", normalize: true }],
+      [["Local A\nalpha\nbody a"], { pooling: "mean", normalize: true }],
+    ]);
     expect(vectors.model).toBe("Xenova/all-MiniLM-L6-v2");
-    expect(vectors.dims).toBe(2);
-    expect(vectors.vectors["local-a"]).toEqual([64, 127]);
-    expect(vectors.vectors["local-b"]).toEqual([-127, 0]);
+    expect(vectors.dims).toBe(384);
+    expect(vectors.vectors["local-a"]).toEqual([64, 127, ...Array<number>(382).fill(0)]);
+    expect(vectors.vectors["local-b"]).toEqual([-127, 0, ...Array<number>(382).fill(0)]);
   });
 });
 

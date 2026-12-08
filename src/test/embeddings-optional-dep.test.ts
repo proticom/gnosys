@@ -35,10 +35,11 @@ describe("embeddings optional dep (@huggingface/transformers)", () => {
       tolist: () => [[0.25, -0.5, ...Array.from({ length: 381 }, () => 0), 1]],
     });
     vi.doMock("@huggingface/transformers", () => ({
-      pipeline: vi.fn().mockResolvedValue(mockPipelineFn),
-      // The real module exports `env`; embeddings.ts sets env.cacheDir to route
-      // the model cache to GNOSYS_CACHE_DIR. Mirror that export or the strict
-      // mock namespace throws on access.
+      pipeline: vi.fn().mockResolvedValue(Object.assign(mockPipelineFn, { tokenizer: Object.assign(() => [], {
+        encode: (text: string) => Array.from(text, (_, index) => index),
+        decode: () => "chunk",
+      }) })),
+
       env: {},
     }));
 
