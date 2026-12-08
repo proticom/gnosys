@@ -6,9 +6,9 @@ export const EmbeddingModelIdSchema = z.enum([DEFAULT_EMBEDDING_MODEL, MINILM_MO
 export type EmbeddingModelId = z.infer<typeof EmbeddingModelIdSchema>;
 
 export const EMBEDDING_MODELS = {
-  [DEFAULT_EMBEDDING_MODEL]: { dims: 384, pooling: "cls", chunkTokens: 1024, overlap: 128 },
-  [MINILM_MODEL]: { dims: 384, pooling: "mean", chunkTokens: 512, overlap: 128 },
-} satisfies Record<EmbeddingModelId, { dims: number; pooling: "cls" | "mean"; chunkTokens: number; overlap: number }>;
+  [DEFAULT_EMBEDDING_MODEL]: { dtype: "fp32", dims: 384, pooling: "cls", chunkTokens: 1024, overlap: 128 },
+  [MINILM_MODEL]: { dtype: "fp32", dims: 384, pooling: "mean", chunkTokens: 512, overlap: 128 },
+} satisfies Record<EmbeddingModelId, { dtype: "fp32"; dims: number; pooling: "cls" | "mean"; chunkTokens: number; overlap: number }>;
 
 export type EmbeddingVisibility =
   | { kind: "index"; path: string; activeOnly: boolean }

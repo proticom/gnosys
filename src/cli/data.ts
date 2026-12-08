@@ -104,7 +104,7 @@ importCmd
 program
   .command("reindex")
   .description(
-    "Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads Granite-small (~53 MB, q8) on first use unless embeddings.model selects MiniLM.",
+    "Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads Granite-small fp32 (~188 MB) on first use unless embeddings.model selects MiniLM fp32 (~87 MB).",
   )
   .action(async () => {
     const { runReindexCommand } = await import("../lib/reindexCommand.js");

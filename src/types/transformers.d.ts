@@ -1,7 +1,7 @@
 declare module "@huggingface/transformers" {
   export const env: { cacheDir: string };
 
-  export function pipeline(task: "feature-extraction", model: string, options: { dtype: "q8" }): Promise<{
+  export function pipeline(task: "feature-extraction", model: string, options: { dtype: "fp32" }): Promise<{
     (texts: string[], options: { pooling: "cls" | "mean"; normalize: boolean }): Promise<{ tolist(): unknown }>;
     tokenizer: {
       (texts: string[], options: Record<string, unknown>): unknown;

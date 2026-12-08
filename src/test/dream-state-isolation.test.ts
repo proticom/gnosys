@@ -1,21 +1,3 @@
-/**
- * Regression tests for the v5.13.0 dream-state pollution bug.
- *
- * dream-resume.test.ts ran GnosysDreamEngine in-process without setting
- * GNOSYS_HOME, so every `npm test` wrote its 5-fixture watermark into the
- * developer's REAL ~/.gnosys/dream-state.json — chronically suppressing
- * scheduled Dream ("not dreamworthy yet") over the real brain. This was
- * the "Dream Mode only sees 5 memories" symptom.
- *
- * Two layers under test: (1) the global vitest setup gives every worker a
- * throwaway GNOSYS_HOME, so in-process engines can't touch the real home;
- * (2) the engine accepts an explicit stateDir (defense in depth).
- *
- * Also covers the v5.13.0 embedding-health phase's no-model guarantees:
- * with zero embeddings initialized it must skip (never auto-download the
- * ~23 MB model) while still reporting the coverage gap.
- */
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "fs";
 import os from "os";

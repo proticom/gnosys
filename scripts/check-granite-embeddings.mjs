@@ -33,7 +33,7 @@ try {
   writeFileSync(path.join(fakeRuntime, "index.js"), `
     export const env = {};
     export async function pipeline(task, model, options) {
-      if (task !== 'feature-extraction' || options.dtype !== 'q8') throw Error('Bad runtime options');
+      if (task !== 'feature-extraction' || options.dtype !== 'fp32') throw Error('Bad runtime options');
       const tokenize = (text) => Array.from(text, c => c.codePointAt(0));
       const pipe = async (texts, options) => {
         if (options.pooling !== (model.startsWith('Xenova/') ? 'mean' : 'cls') || !options.normalize) throw Error('Bad pooling');

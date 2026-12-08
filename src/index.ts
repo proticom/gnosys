@@ -2492,7 +2492,7 @@ regTool(
 
 regTool(
   "gnosys_reindex",
-  "Rebuild all semantic embeddings from every memory file. Downloads the embedding model (~53 MB) on first run. Required before hybrid/semantic search can be used. Safe to re-run — fully regenerates the index.",
+  "Rebuild all semantic embeddings from every memory file. Downloads Granite-small fp32 (~188 MB) on first run unless embeddings.model selects MiniLM fp32 (~87 MB). Required before hybrid/semantic search can be used. Safe to re-run; fully regenerates the index.",
   { projectRoot: projectRootParam },
   async () => {
     await initSearchDeps();

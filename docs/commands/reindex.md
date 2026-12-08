@@ -18,7 +18,7 @@ Run after bulk imports, schema changes, or when hybrid/semantic search returns p
 4. Loads `GnosysEmbeddings` and `GnosysHybridSearch`.
 5. Builds semantic embeddings for all indexed memories.
 
-On first use, downloads Granite-small q8 (about 53 MB) to `~/.cache/gnosys`. Set `embeddings.model` in `gnosys.json` to select MiniLM instead.
+On first use, downloads Granite-small fp32 (about 188 MB) to `~/.cache/gnosys`. Set `embeddings.model` in `gnosys.json` to select MiniLM fp32 (about 87 MB) instead. Existing q8 files stay cached but unused.
 
 ## Progress output
 

@@ -33,14 +33,14 @@ beforeEach(async () => {
 afterEach(async () => { vi.unstubAllEnvs(); await cleanupTestEnv(env); });
 
 describe("tokenizer chunking and bounded inference", () => {
-  it("uses Granite q8, CLS, normalization, and exact overlapping windows", async () => {
+  it("uses Granite fp32, CLS, normalization, and exact overlapping windows", async () => {
     const embedder = new GnosysEmbeddings(env.tmpDir);
     const text = Array.from({ length: 2000 }, (_, i) => String.fromCodePoint(4096 + i)).join("");
     const [chunks] = await embedder.embedChunks([text]);
     expect(chunks.map((vec) => Array.from(vec.slice(0, 3)))).toEqual([
       [4096, 5117, 1022], [4990, 6011, 1022], [5884, 6095, 212],
     ]);
-    expect(runtime.load).toHaveBeenCalledWith("feature-extraction", DEFAULT_EMBEDDING_MODEL, { dtype: "q8" });
+    expect(runtime.load).toHaveBeenCalledWith("feature-extraction", DEFAULT_EMBEDDING_MODEL, { dtype: "fp32" });
     expect(runtime.run.mock.calls.map((call) => call[1])).toEqual(Array(3).fill({ pooling: "cls", normalize: true }));
     expect(runtime.tokenizer.mock.calls[0][1]).toEqual({ padding: true, truncation: true, max_length: 1024 });
     expect(runtime.env).toEqual({ cacheDir: join(env.tmpDir, "cache") });
@@ -64,12 +64,12 @@ describe("tokenizer chunking and bounded inference", () => {
     ]);
   });
 
-  it("selects MiniLM through gnosys.json with mean pooling and its 512-token window", async () => {
+  it("selects MiniLM fp32 through gnosys.json with mean pooling and its 512-token window", async () => {
     await writeFile(join(env.tmpDir, "gnosys.json"), JSON.stringify({ embeddings: { model: MINILM_MODEL } }));
     const embedder = new GnosysEmbeddings(env.tmpDir);
     const [chunks] = await embedder.embedChunks(["m".repeat(620)]);
     expect(chunks.map((chunk) => chunk[2])).toEqual([510, 238]);
-    expect(runtime.load).toHaveBeenCalledWith("feature-extraction", MINILM_MODEL, { dtype: "q8" });
+    expect(runtime.load).toHaveBeenCalledWith("feature-extraction", MINILM_MODEL, { dtype: "fp32" });
     expect(runtime.run.mock.calls[0][1]).toEqual({ pooling: "mean", normalize: true });
     expect(runtime.tokenizer.mock.calls[0][1].max_length).toBe(512);
   });
@@ -80,20 +80,22 @@ it.each<EmbeddingModelId>([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL])("stores batch
   const memories = [
     makeMemory({ id: "short", title: "Short", content: "Hello" }),
     makeMemory({ id: "medium", title: "Medium", content: "Different text. ".repeat(12) }),
-    makeMemory({ id: "long", title: "Long", content: "chunk ".repeat(260) }),
+    makeMemory({ id: "long", title: "Long", content: "🌱hunk ".repeat(260) }),
   ];
   for (const memory of memories) env.db.insertMemory(memory);
   expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 3, total: 3 });
   const expectedCounts = modelId === MINILM_MODEL ? [1, 1, 4] : [1, 1, 2];
   const { chunkTokens, overlap } = EMBEDDING_MODELS[modelId];
+  const { tokenizer } = await embedder.init();
   for (const [index, memory] of memories.entries()) {
+    const tokens = tokenizer.encode(embeddingText(memory), { add_special_tokens: false });
     const stored = env.db.getMemoryEmbeddingChunks(memory.id);
     expect(stored?.modelId).toBe(modelId);
     expect(stored?.vectors.length).toBe(expectedCounts[index]);
     if (!stored) throw new Error("Missing stored chunks");
     for (const [chunkIndex, buffer] of stored.vectors.entries()) {
       const start = chunkIndex * (chunkTokens - 2 - overlap);
-      const text = embeddingText(memory).slice(start, start + chunkTokens - 2);
+      const text = tokenizer.decode(tokens.slice(start, start + chunkTokens - 2), { skip_special_tokens: true });
       const query = await embedder.embed(text);
       const vector = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4);
       const dot = vector.reduce((sum, value, i) => sum + value * query[i], 0);

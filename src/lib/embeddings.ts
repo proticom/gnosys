@@ -61,7 +61,7 @@ export class GnosysEmbeddings {
       throw new EmbeddingUnavailableError(embeddingFailureMessage(error));
     }
     transformers.env.cacheDir = cacheDir;
-    const pipeline = await transformers.pipeline("feature-extraction", modelId, { dtype: "q8" });
+    const pipeline = await transformers.pipeline("feature-extraction", modelId, { dtype: EMBEDDING_MODELS[modelId].dtype });
     // transformers.js feature-extraction omits max_length; its tokenizer accepts it.
     pipeline.tokenizer = new Proxy(pipeline.tokenizer, {
       apply(target, receiver, [texts, options]) {
