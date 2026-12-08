@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,6 +25,7 @@ describe("embedding failures preserve keyword recall", () => {
       relevance: "jwt authentication",
       embedding: Buffer.from(new Float32Array([1, 0, 0]).buffer),
     }));
+    db.replaceEmbeddingChunks("auth-001", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array([1, 0, 0]).buffer)]);
     keyword = new GnosysSearch(directory);
   });
 
@@ -92,7 +94,7 @@ describe("embedding failures preserve keyword recall", () => {
     const result = await search.searchWithStatus("authentication", 5, "keyword");
     expect(result.kind).toBe("requested");
     expect(result.results.map(hit => hit.relativePath)).toEqual(["auth-001"]);
-    vi.spyOn(db, "getEmbeddingCount").mockImplementation(() => { throw new Error("Database is closed"); });
+    vi.spyOn(db, "getEmbeddingCoverage").mockImplementation(() => { throw new Error("Database is closed"); });
     await expect(search.searchWithStatus("authentication", 5, "hybrid")).rejects.toThrow("Database is closed");
     embeddings.close();
   });

@@ -1,3 +1,4 @@
+import { EmbeddingModelIdSchema, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingModelId } from "./embeddingModels.js";
 import type { SQLInputValue } from "node:sqlite";
 import { sqliteErrorCode } from "./sqliteError.js";
 import { prepare } from "./sqliteStatement.js";
@@ -186,9 +187,7 @@ export interface MigrationStats {
   ftsBuild: boolean;
 }
 
-// ─── Schema ─────────────────────────────────────────────────────────────
-
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const FTS_SOURCE_COLUMNS = ["id", "title", "category", "tags", "relevance", "content", "summary"] as const;
 
@@ -203,6 +202,31 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
   summary,
   tokenize='porter unicode61'
 );
+`;
+
+const CHUNK_VECTORS_SQL = `
+CREATE TABLE IF NOT EXISTS memory_chunk_vectors (
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  chunk_index INTEGER NOT NULL CHECK(chunk_index >= 0),
+  vector BLOB NOT NULL,
+  model_id TEXT NOT NULL,
+  dims INTEGER NOT NULL CHECK(typeof(dims) = 'integer' AND dims > 0 AND length(vector) = dims * 4),
+  PRIMARY KEY(memory_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_chunk_vectors_model ON memory_chunk_vectors(model_id);
+CREATE TRIGGER IF NOT EXISTS memories_chunk_invalidate
+AFTER UPDATE OF title, relevance, tags, content ON memories
+WHEN OLD.title IS NOT NEW.title OR OLD.relevance IS NOT NEW.relevance
+  OR OLD.tags IS NOT NEW.tags OR OLD.content IS NOT NEW.content
+BEGIN
+  DELETE FROM memory_chunk_vectors WHERE memory_id = NEW.id;
+  UPDATE memories SET embedding = NULL WHERE id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS memories_vector_invalidate
+AFTER UPDATE OF embedding ON memories WHEN OLD.embedding IS NOT NEW.embedding
+BEGIN
+  DELETE FROM memory_chunk_vectors WHERE memory_id = NEW.id;
+END;
 `;
 
 const SCHEMA_SQL = `
@@ -237,6 +261,8 @@ CREATE TABLE IF NOT EXISTS memories (
   project_id          TEXT,
   scope               TEXT DEFAULT 'project' CHECK(scope IN ('project','user','global'))
 );
+
+${CHUNK_VECTORS_SQL}
 
 CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
 CREATE INDEX IF NOT EXISTS idx_memories_status ON memories(status);
@@ -1057,13 +1083,15 @@ export class GnosysDB {
       }
     }
 
-    // Every upgrade: index memories rows missing from memories_fts. The
-    // insert trigger only covers rows written after the FTS table exists, so
-    // a DB that never had one stays unsearchable. NOT IN makes a rerun a
-    // no-op; a NULL id in the FTS table would turn NOT IN into NULL for
-    // every row. Legacy DBs reach this before SCHEMA_SQL, so memories may
-    // not exist yet. A failed backfill only costs search, so it must not
-    // stop the DB from opening.
+    if (fromVersion < 6 && prepare(this.db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories'").get()) {
+      this.db.exec(CHUNK_VECTORS_SQL);
+      this.db.exec(`
+        INSERT OR IGNORE INTO memory_chunk_vectors(memory_id, chunk_index, vector, model_id, dims)
+        SELECT id, 0, embedding, '${MINILM_MODEL}', length(embedding) / 4
+        FROM memories WHERE embedding IS NOT NULL AND length(embedding) > 0 AND length(embedding) % 4 = 0;
+      `);
+    }
+
     const memoryCols = new Set(
       (prepare(this.db, "PRAGMA table_info(memories)").all() as Array<{ name: string }>).map((c) => c.name),
     );
@@ -1104,7 +1132,7 @@ export class GnosysDB {
   insertMemory(mem: Omit<DbMemory, "embedding" | "source_file" | "source_page" | "source_timerange" | "attachment_data" | "attachment_mime" | "attachment_name"> & { embedding?: Buffer | null; source_file?: string | null; source_page?: string | null; source_timerange?: string | null; attachment_data?: Buffer | null; attachment_mime?: string | null; attachment_name?: string | null }): void {
     return this.withRecovery(() => {
       const stmt = this.prep(`
-        INSERT OR REPLACE INTO memories
+        INSERT INTO memories
           (id, title, category, content, summary, tags, relevance, author, authority,
            confidence, reinforcement_count, content_hash, status, tier, supersedes,
            superseded_by, last_reinforced, created, modified, embedding, source_path,
@@ -1112,6 +1140,7 @@ export class GnosysDB {
            attachment_data, attachment_mime, attachment_name,
            project_id, scope)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET ${[...MEMORY_COLUMNS].map((column) => `${column} = excluded.${column}`).join(", ")}
       `);
 
       stmt.run(
@@ -1677,24 +1706,17 @@ export class GnosysDB {
     });
   }
 
-  // ─── Embeddings ─────────────────────────────────────────────────────
-
-  /**
-   * v5.13.0: rows needed to (re)build the embedding column. All tiers and
-   * statuses are included, matching the history-visible FTS index.
-   * Current-only search filters status before limiting candidates.
-   * Newest-first so capped backfills prioritize recent memories.
-   */
   getMemoriesForEmbedding(
-    mode: "missing" | "all",
+    selection: { kind: "missing" | "all" } | { kind: "pending"; modelId: EmbeddingModelId },
     limit?: number,
   ): Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }> {
-    const where = mode === "missing" ? "WHERE embedding IS NULL" : "";
+    const where = selection.kind === "missing" ? "WHERE embedding IS NULL" : selection.kind === "pending"
+      ? "WHERE NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id AND model_id = ?)" : "";
     const lim = limit && limit > 0 ? ` LIMIT ${Math.floor(limit)}` : "";
     return this.withRecovery(() =>
       this.prep(
         `SELECT id, title, relevance, tags, content FROM memories ${where} ORDER BY modified DESC${lim}`,
-      ).all() as Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }>,
+      ).all(...(selection.kind === "pending" ? [selection.modelId] : [])) as Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }>,
     );
   }
 
@@ -1722,9 +1744,55 @@ export class GnosysDB {
   }
 
   updateEmbedding(id: string, embedding: Buffer): void {
-    this.withRecovery(() => {
-      prepare(this.db, "UPDATE memories SET embedding = ? WHERE id = ?").run(embedding, id);
+    this.replaceEmbeddingChunks(id, MINILM_MODEL, [embedding]);
+  }
+
+  replaceEmbeddingChunks(id: string, modelId: EmbeddingModelId, vectors: Buffer[]): void {
+    if (vectors.length === 0) throw new Error("A memory must have at least one embedding chunk");
+    this.transaction(() => {
+      prepare(this.db, "UPDATE memories SET embedding = ? WHERE id = ?").run(vectors[0], id);
+      prepare(this.db, "DELETE FROM memory_chunk_vectors WHERE memory_id = ?").run(id);
+      const insert = prepare(this.db, "INSERT INTO memory_chunk_vectors(memory_id, chunk_index, vector, model_id, dims) VALUES (?, ?, ?, ?, ?)");
+      vectors.forEach((vector, index) => { insert.run(id, index, vector, modelId, vector.byteLength / 4); });
     });
+  }
+
+  getEmbeddingChunks(modelId: EmbeddingModelId, activeOnly = false, visibility?: ProjectVisibility): Array<{ id: string; chunk_index: number; vector: Buffer; dims: number }> {
+    const vis = visibilitySql(visibility, "m.");
+    return this.withRecovery(() => this.prep(`
+      SELECT m.id, c.chunk_index, c.vector, c.dims FROM memory_chunk_vectors c
+      JOIN memories m ON m.id = c.memory_id WHERE c.model_id = ?
+      ${activeOnly ? "AND COALESCE(m.status, 'active') = 'active' AND NULLIF(m.superseded_by, '') IS NULL AND m.tier = 'active'" : ""}${vis.clause}
+      ORDER BY m.id, c.chunk_index
+    `).all(modelId, ...vis.params) as Array<{ id: string; chunk_index: number; vector: Buffer; dims: number }>);
+  }
+
+  getEmbeddingCoverage(modelId: EmbeddingModelId, activeOnly = false, visibility?: ProjectVisibility): EmbeddingCoverage {
+    const vis = visibilitySql(visibility, "m.");
+    return this.withRecovery(() => this.prep(`
+      SELECT COALESCE(SUM(matches), 0) AS matched, COUNT(*) - COALESCE(SUM(matches), 0) AS mismatched
+      FROM (
+        SELECT COALESCE(MAX(c.model_id = ?), 0) AS matches
+        FROM memories m LEFT JOIN memory_chunk_vectors c ON c.memory_id = m.id
+        WHERE (m.embedding IS NOT NULL OR c.memory_id IS NOT NULL)
+        ${activeOnly ? "AND COALESCE(m.status, 'active') = 'active' AND NULLIF(m.superseded_by, '') IS NULL AND m.tier = 'active'" : ""}${vis.clause}
+        GROUP BY m.id
+      )
+    `).get(modelId, ...vis.params) as EmbeddingCoverage);
+  }
+
+  clearEmbeddingChunks(): void {
+    this.withRecovery(() => this.db.exec("DELETE FROM memory_chunk_vectors"));
+  }
+
+  getMemoryEmbeddingChunks(id: string): { modelId: EmbeddingModelId; vectors: Buffer[] } | null {
+    const rows = this.withRecovery(() => this.prep(
+      "SELECT model_id, vector FROM memory_chunk_vectors WHERE memory_id = ? ORDER BY chunk_index",
+    ).all(id) as Array<{ model_id: string; vector: Buffer }>);
+    if (rows.length === 0) return null;
+    const modelId = EmbeddingModelIdSchema.parse(rows[0].model_id);
+    if (rows.some((row) => row.model_id !== modelId)) throw new Error(`Mixed embedding models for memory ${id}`);
+    return { modelId, vectors: rows.map((row) => row.vector) };
   }
 
   getEmbedding(id: string): Buffer | null {

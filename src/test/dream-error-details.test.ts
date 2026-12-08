@@ -34,7 +34,7 @@ afterEach(() => {
 it("persists embedding errors in the audit row and prints them through dream log", async () => {
   db.insertMemory(makeMemory({ id: "embedded", embedding: Buffer.alloc(384 * 4) }));
   db.insertMemory(makeMemory({ id: "missing" }));
-  vi.spyOn(GnosysEmbeddings.prototype, "embedBatch").mockRejectedValue(
+  vi.spyOn(GnosysEmbeddings.prototype, "embedChunks").mockRejectedValue(
     new Error("Local embeddings require @huggingface/transformers. Install it with: npm install @huggingface/transformers"),
   );
   const engine = new GnosysDreamEngine(db, DEFAULT_CONFIG, {

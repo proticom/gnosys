@@ -1,13 +1,7 @@
-/**
- * Tests for src/lib/embedDb.ts (v5.13.0) — the central-DB embedding column.
- *
- * Before v5.13.0 nothing ever wrote memories.embedding (reindex only fed
- * the store-local embeddings.db), so DB-mode semantic search could never
- * activate. These tests use a deterministic fake embedder — no model
- * download, no @huggingface/transformers.
- */
+
 
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import type { GnosysEmbeddings } from "../lib/embeddings.js";
 import {
   embeddingText,
@@ -25,9 +19,9 @@ function vecFor(text: string): Float32Array {
 }
 
 const fakeEmbedder = {
-  embed: async (text: string) => vecFor(text),
-  embedBatch: async (texts: string[]) => texts.map(vecFor),
-} as unknown as GnosysEmbeddings;
+  getModelId: async () => DEFAULT_EMBEDDING_MODEL,
+  embedChunks: async (texts: string[]) => texts.map((text) => [vecFor(text)]),
+} satisfies Pick<GnosysEmbeddings, "getModelId" | "embedChunks">;
 
 describe("embeddingText", () => {
   it("joins title, relevance, tags, content — same recipe as the file-store reindex", () => {

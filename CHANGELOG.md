@@ -5,6 +5,17 @@ All notable changes to Gnosys are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Default local embeddings to Granite-small q8 with CLS pooling, normalized vectors, tokenizer-based 1,024-token chunks, and 128-token overlap. Length-sorted inference batches use at most 8,192 padded tokens and 32 items. MiniLM remains selectable through `embeddings.model` with mean pooling.
+- Store model-tagged chunk vectors in schema v6. Semantic search ranks each memory by its best matching chunk and never compares different models. Model mismatch and missing optional runtime fall back to keyword search. Hybrid RRF remains k=60.
+
+### Added
+
+- `gnosys re-embed [--all] [--limit <n>]` with progress and resumable per-memory writes. Upgrades preserve existing vectors without automatically rebuilding the brain. `gnosys config set embedding-model <model>` selects the model.
+
 ## [7.0.1] - 2026-12-07
 
 ### Changed

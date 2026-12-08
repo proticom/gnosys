@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,13 +95,14 @@ beforeAll(async () => {
   for (const id of ["deci-write-old", "deci-update-old", "deci-update-new", "fan-a", "fan-b", "fan-next", "completed-old", "completed-next"]) {
     db.insertMemory(makeMemory({ id, title: id, project_id: projectId, modified: "2022-01-02T12:00:00.000Z" }));
   }
+  for (const memory of db.getAllEmbeddings()) db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
   db.close();
 
-  // Replace only the model boundary. SQLite, cosine ranking, RRF and MCP remain real.
   const bootstrap = join(base, "server.mjs");
   writeFileSync(bootstrap, [
     `import { GnosysEmbeddings } from ${JSON.stringify(pathToFileURL(resolve("dist/lib/embeddings.js")).href)};`,
     "GnosysEmbeddings.prototype.embed = async () => new Float32Array([1, 0]);",
+    "GnosysEmbeddings.prototype.embedChunks = async (texts) => texts.map(() => [new Float32Array([1, 0])]);",
     `const { startMcpServer } = await import(${JSON.stringify(pathToFileURL(resolve("dist/index.js")).href)});`,
     "await startMcpServer();",
   ].join("\n"));
@@ -290,7 +292,6 @@ it.each(["supersedes", "superseded_by"])("update rejects an unknown %s target", 
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result.content)).toContain("deci-missing");
 });
-
 
 it("MCP fan-in keeps both predecessors superseded and reads the complete reverse list", async () => {
   for (const id of ["fan-a", "fan-b"]) {

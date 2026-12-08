@@ -620,6 +620,16 @@
     "usage": "Usage: gnosys read [options] <memoryPath>"
   },
   {
+    "path": "re-embed",
+    "description": "Resume central-DB embedding for the configured model; completed memories are skipped",
+    "options": [
+      "--all",
+      "--limit <n>"
+    ],
+    "source": "src/cli/data.ts",
+    "usage": "Usage: gnosys re-embed [options]"
+  },
+  {
     "path": "recall",
     "description": "Always-on memory recall — injects most relevant memories as context. Use --federated for cross-scope.",
     "options": [
@@ -660,7 +670,7 @@
   },
   {
     "path": "reindex",
-    "description": "Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads the all-MiniLM-L6-v2 model (~23 MB, 8-bit quantized) on first run.",
+    "description": "Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads Granite-small (~53 MB, q8) on first use unless embeddings.model selects MiniLM.",
     "options": [],
     "source": "src/cli/data.ts",
     "usage": "Usage: gnosys reindex [options]"

@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as llm from "../lib/llm.js";
@@ -41,6 +42,7 @@ describe("maintenance duplicate detection reads memories.embedding", () => {
     env.db.insertMemory(makeMemory({ id: "B", title: "Cache retention policy update", category: "decisions", project_id: "project-a", embedding: vec(1, 0, 0) }));
     env.db.insertMemory(makeMemory({ id: "C", title: "Cache retention policy notes", category: "decisions", project_id: "project-a", embedding: vec(0, 1, 0) }));
 
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
     const report = await engine.maintain({ dryRun: true });
 
     expect(report.totalMemories).toBe(3);
@@ -66,6 +68,7 @@ describe("auto-apply consolidates each memory at most once per run", () => {
     for (const id of ["A", "B", "C"]) {
       env.db.insertMemory(makeMemory({ id, title: "Cache retention policy", category: "decisions", project_id: "project-a", embedding: vec(1, 0, 0) }));
     }
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
     const generate = vi.fn(async () => "Merged retention policy.");
     vi.spyOn(llm, "getLLMProvider").mockReturnValue({ name: "ollama", model: "fixture", generate, testConnection: async () => true });
     const applying = new GnosysMaintenanceEngine(resolver, undefined, env.db);

@@ -1,22 +1,10 @@
-/**
- * Central-DB embedding utilities (v5.13.0).
- *
- * GnosysDbSearch reads vectors from the memories.embedding column of
- * gnosys.db, but before v5.13.0 nothing ever wrote that column: the
- * reindex flow embedded file-store memories into the store-local
- * embeddings.db, so DB-mode hybrid search could never run its semantic
- * leg. This module owns the column — full backfill for reindex,
- * missing-only backfill for Dream/maintenance, and single-memory
- * embedding for the write-time queue.
- *
- * Embeddings are derived, rebuildable data: regenerating them is always
- * safe, and a sync snapshot refresh replacing them is not a loss.
- */
-
 import type { GnosysDB } from "./db.js";
 import type { GnosysEmbeddings } from "./embeddings.js";
 
-/** Row fields needed to build embedding text. */
+type ChunkEmbedder = Pick<GnosysEmbeddings, "getModelId" | "embedChunks">;
+
+const BACKFILL_MEMORY_GROUP_SIZE = 512;
+
 export interface EmbeddableMemoryRow {
   id: string;
   title: string;
@@ -50,18 +38,11 @@ export function float32ToBuffer(vec: Float32Array): Buffer {
   return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
 }
 
-/**
- * (Re)build the memories.embedding column.
- *
- * mode "all" regenerates every memory (reindex semantics); "missing" only
- * fills NULL rows (write-gap backfill for Dream/maintenance, newest first).
- * Batched through embedBatch for model efficiency.
- */
 export async function backfillCentralDbEmbeddings(
   db: GnosysDB,
-  embeddings: GnosysEmbeddings,
+  embeddings: ChunkEmbedder,
   opts: {
-    mode?: "missing" | "all";
+    mode?: "missing" | "all" | "pending";
     batchSize?: number;
     limit?: number;
     onProgress?: (current: number, total: number, id: string) => void;
@@ -69,18 +50,23 @@ export async function backfillCentralDbEmbeddings(
 ): Promise<{ embedded: number; total: number }> {
   if (!db.isAvailable() || !db.isMigrated()) return { embedded: 0, total: 0 };
 
-  const rows = db.getMemoriesForEmbedding(opts.mode || "missing", opts.limit);
+  const modelId = await embeddings.getModelId();
+  if (opts.mode === "all") db.clearEmbeddingChunks();
+  const mode = opts.mode === "all" ? "pending" : opts.mode ?? "missing";
+  const rows = db.getMemoriesForEmbedding(mode === "pending" ? { kind: mode, modelId } : { kind: mode }, opts.limit);
   const total = rows.length;
   if (total === 0) return { embedded: 0, total: 0 };
 
-  const batchSize = opts.batchSize || 32;
+  const batchSize = opts.batchSize || BACKFILL_MEMORY_GROUP_SIZE;
   let embedded = 0;
 
   for (let i = 0; i < rows.length; i += batchSize) {
     const batch = rows.slice(i, i + batchSize);
-    const vectors = await embeddings.embedBatch(batch.map(embeddingText));
+    const vectors = await embeddings.embedChunks(batch.map(embeddingText));
     for (let j = 0; j < batch.length; j++) {
-      db.updateEmbedding(batch[j].id, float32ToBuffer(vectors[j]));
+      const current = db.getMemory(batch[j].id);
+      if (!current || embeddingText(current) !== embeddingText(batch[j])) continue;
+      db.replaceEmbeddingChunks(batch[j].id, modelId, vectors[j].map(float32ToBuffer));
       embedded++;
       opts.onProgress?.(embedded, total, batch[j].id);
     }
@@ -90,25 +76,20 @@ export async function backfillCentralDbEmbeddings(
 }
 
 /**
- * Embed one memory and store its vector. Returns false if the memory
- * doesn't exist; throws on embedder failure — callers decide how loud.
+ * Store one memory's chunks. Return false if the memory is missing or changes
+ * during inference. Throw on embedder failure.
  */
 export async function embedMemoryIntoDb(
   db: GnosysDB,
-  embeddings: GnosysEmbeddings,
+  embeddings: ChunkEmbedder,
   id: string
 ): Promise<boolean> {
   const mem = db.getMemory(id);
   if (!mem) return false;
-  const vec = await embeddings.embed(
-    embeddingText({
-      id: mem.id,
-      title: mem.title,
-      relevance: mem.relevance,
-      tags: mem.tags,
-      content: mem.content,
-    })
-  );
-  db.updateEmbedding(id, float32ToBuffer(vec));
+  const modelId = await embeddings.getModelId();
+  const [vectors] = await embeddings.embedChunks([embeddingText(mem)]);
+  const current = db.getMemory(id);
+  if (!current || embeddingText(current) !== embeddingText(mem)) return false;
+  db.replaceEmbeddingChunks(id, modelId, vectors.map(float32ToBuffer));
   return true;
 }

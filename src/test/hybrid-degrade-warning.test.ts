@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,7 +14,9 @@ import { GnosysResolver } from "../lib/resolver.js";
 import { cliInit, makeMemory } from "./_helpers.js";
 
 vi.mock("@huggingface/transformers", () => ({
-  env: {}, pipeline: vi.fn(async () => async () => ({ tolist: () => [[1, 0]] })),
+  env: {}, pipeline: vi.fn(async () => Object.assign(async () => ({ tolist: () => [[1, ...Array<number>(383).fill(0)]] }), {
+    tokenizer: Object.assign(() => [], { encode: () => [1], decode: () => "chunk" }),
+  })),
 }));
 
 let project: string;
@@ -88,7 +91,7 @@ describe("hybrid search degrade warnings (v5.12.3)", () => {
     try {
       const hybrid = new GnosysHybridSearch(search, embeddings, resolver, store, db);
       expect(hybrid.canRunSemantic()).toBe(false);
-      db.updateEmbedding("hybrid-memory", Buffer.from(new Float32Array([1, 0]).buffer));
+      db.replaceEmbeddingChunks("hybrid-memory", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array([1, ...Array<number>(383).fill(0)]).buffer)]);
       expect(hybrid.canRunSemantic()).toBe(true);
       const results = await hybrid.hybridSearch("unrelatedword", 2, "semantic");
       expect(results.map(({ title, sources }) => ({ title, sources }))).toEqual([{ title: "Zebra database", sources: ["semantic"] }]);

@@ -96,7 +96,7 @@ describe("v1 database without memories_fts", () => {
     } finally {
       db.close();
     }
-    expect(userVersion()).toBe(5);
+    expect(userVersion()).toBe(6);
     expect(ftsIds()).toEqual(["deci-001", "deci-002"]);
   });
 
@@ -169,7 +169,7 @@ describe("v1 database without memories_fts", () => {
       } finally {
         db.close();
       }
-      expect(userVersion()).toBe(5);
+      expect(userVersion()).toBe(6);
       expect(ftsIds()).toEqual(["deci-001", "deci-002"]);
     }
   });

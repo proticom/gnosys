@@ -32,7 +32,7 @@ npm install -g gnosys
 gnosys setup          # configures provider, API key, and your IDE/agent
 ```
 
-> **Optional local embeddings.** Gnosys auto-installs **@huggingface/transformers**. If it cannot install, use an external embedding API. SQLite does not need this package.
+> **Optional local embeddings.** Gnosys uses optional **@huggingface/transformers** for local semantic search. If the runtime is missing or cannot load, search falls back to keywords and reports the reason. SQLite does not need this package.
 
 ## Quick start
 
@@ -45,6 +45,51 @@ gnosys recall "database selection"                       # what's relevant right
 ```
 
 That's the 60-second tour. **Everything else lives on [gnosys.ai](https://gnosys.ai).**
+
+## Local semantic embeddings
+
+The default model is `onnx-community/granite-embedding-small-english-r2-ONNX`,
+loaded with q8 weights, CLS pooling, and normalization. The first semantic use
+or re-embed downloads about 53 MB, cached in `~/.cache/gnosys` (override with
+`GNOSYS_CACHE_DIR`).
+
+Memories use the same title, relevance, tags, and content text as before. The
+model tokenizer splits long memories into 1,024-token windows, including two
+special tokens, with 128 content tokens of overlap. Batches are sorted by length
+and capped at 8,192 padded tokens and 32 items. The reference benchmark measured
+2,168 MiB peak RSS with this budget; memory use depends on the runtime and host.
+Search scores each memory by its best chunk, then applies the existing hybrid
+RRF with k=60.
+
+Upgrading does not automatically re-embed your brain. Existing MiniLM vectors
+keep their model ID. Search uses only vectors for the configured model; when
+any visible memory has stored vectors but none for the configured model, search
+reports the remaining count and stays keyword-only until conversion is complete.
+Memories with no vectors do not block semantic search. Project and active-only
+filters also apply to this coverage check.
+
+```bash
+gnosys re-embed                  # resume; skip completed memories for this model
+gnosys re-embed --limit 100       # embed at most 100 pending memories
+gnosys re-embed --all             # explicitly regenerate every memory
+```
+
+`--all` clears the derived chunk index first. Each memory's chunks are saved together. After interruption, run `gnosys re-embed`
+without `--all` to resume. `gnosys reindex` remains an explicit full rebuild.
+
+Set `embeddings.model` in project or global `gnosys.json`, or use the config CLI:
+
+```bash
+gnosys config set embedding-model Xenova/all-MiniLM-L6-v2
+gnosys re-embed
+```
+
+MiniLM uses mean pooling, normalization, and 512-token windows with 128-token
+overlap. To switch back, set `embedding-model` to the Granite repository ID above.
+The central DB stores model IDs and dimensions in `memory_chunk_vectors` and
+mirrors the first chunk into `memories.embedding` for coverage readers. Content
+changes invalidate those vectors. Unlabelled vectors imported from older project
+bundles require `re-embed`. Local Web KB exports keep their explicit MiniLM model.
 
 ## What you get
 
