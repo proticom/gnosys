@@ -32,6 +32,7 @@ export class GnosysEmbeddings {
   private searchIndexPath: string | null = null;
   private modelId: EmbeddingModelId | undefined;
   private initialization: Promise<Pipeline> | null = null;
+  private loadFailure: { error: EmbeddingUnavailableError; retryAt: number } | null = null;
 
   constructor(private storePath: string, modelId?: EmbeddingModelId) {
     this.modelId = modelId;
@@ -43,10 +44,13 @@ export class GnosysEmbeddings {
   }
 
   async init(): Promise<Pipeline> {
+    if (this.loadFailure && Date.now() < this.loadFailure.retryAt) throw this.loadFailure.error;
+    this.loadFailure = null;
     this.initialization ??= this.loadModel().catch((error: unknown) => {
       this.initialization = null;
-      if (error instanceof EmbeddingUnavailableError) throw error;
-      throw new EmbeddingUnavailableError(`Embedding model failed: ${error instanceof Error ? error.message : String(error)}. Run gnosys doctor, then retry gnosys re-embed.`);
+      const failure = error instanceof EmbeddingUnavailableError ? error : new EmbeddingUnavailableError(`Embedding model failed: ${error instanceof Error ? error.message : String(error)}. Run gnosys doctor, then retry gnosys re-embed.`);
+      this.loadFailure = { error: failure, retryAt: Date.now() + 30_000 };
+      throw failure;
     });
     return this.initialization;
   }
