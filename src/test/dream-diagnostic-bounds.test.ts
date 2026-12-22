@@ -32,7 +32,7 @@ it("saves one compact Zod error line in audit rows", async () => {
   db.insertMemory(makeMemory({ id: "a" }));
   const invalid = z.object({ label: z.string() }).safeParse({ label: 3 });
   if (invalid.success) throw new Error("Expected invalid fixture");
-  vi.spyOn(db, "countMemoriesMissingEmbedding").mockImplementation(() => { throw invalid.error; });
+  vi.spyOn(db, "getEmbeddingCoverage").mockImplementation(() => { throw invalid.error; });
   const report = await new GnosysDreamEngine(db, DEFAULT_CONFIG, {
     minMemories: 1, selfCritique: false, generateSummaries: false, discoverRelationships: false,
   }, { stateDir: home }).dream();
@@ -43,7 +43,7 @@ it("saves one compact Zod error line in audit rows", async () => {
 
 it("bounds stored errors to 300 characters", async () => {
   db.insertMemory(makeMemory({ id: "a" }));
-  vi.spyOn(db, "countMemoriesMissingEmbedding").mockImplementation(() => { throw new Error(`bad\n${"x".repeat(500)}`); });
+  vi.spyOn(db, "getEmbeddingCoverage").mockImplementation(() => { throw new Error(`bad\n${"x".repeat(500)}`); });
   const report = await new GnosysDreamEngine(db, DEFAULT_CONFIG, {
     minMemories: 1, selfCritique: false, generateSummaries: false, discoverRelationships: false,
   }, { stateDir: home }).dream();

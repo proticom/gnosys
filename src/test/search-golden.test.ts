@@ -5,6 +5,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { GnosysDbSearch } from "../lib/dbSearch.js";
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { federatedSearch } from "../lib/federated.js";
 import type { SearchMode } from "../lib/hybridSearch.js";
 import { createTestEnv, cleanupTestEnv, type TestEnv } from "./_helpers.js";
@@ -86,6 +87,7 @@ beforeEach(async () => {
     });
   }
 
+  for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
   dbSearch = new GnosysDbSearch(env.db);
 });
 

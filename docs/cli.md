@@ -184,7 +184,11 @@ Import a project bundle (.json.gz) created by
 
 ## `gnosys reindex`
 
-Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads the all-MiniLM-L6-v2 model (~23 MB, 8-bit quantized) on first run.
+Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads Granite-small fp32 (~188 MB) on first use unless embeddings.model selects MiniLM fp32 (~87 MB).
+
+## `gnosys re-embed`
+
+Resume central-DB embedding for the configured model; completed memories are skipped
 
 ## `gnosys hybrid-search <query>`
 

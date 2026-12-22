@@ -273,19 +273,17 @@ export class GnosysMaintenanceEngine {
     writeTarget: ResolvedStore,
     log: (level: "info" | "warn" | "action", message: string) => void
   ): Promise<DuplicatePair[]> {
-    // DB-only brains keep vectors in memories.embedding. The legacy per-store
-    // index is a fallback for rows that were never backfilled.
+    const legacyIndex = new GnosysEmbeddings(writeTarget.path);
+    const modelId = await legacyIndex.getModelId();
     const central = new Map<string, Float32Array>();
     if (this.db?.isAvailable()) {
-      for (const e of this.db.getAllEmbeddings(true)) {
-        central.set(e.id, new Float32Array(e.embedding.buffer, e.embedding.byteOffset, e.embedding.byteLength / 4));
+      for (const e of this.db.getEmbeddingChunks(modelId, true)) {
+        if (e.chunk_index === 0) central.set(e.id, new Float32Array(e.vector.buffer, e.vector.byteOffset, e.dims));
       }
     }
-    const legacyIndex = new GnosysEmbeddings(writeTarget.path);
     const legacy = new Map<string, Float32Array>();
     if (legacyIndex.hasEmbeddings()) {
-      for (const e of legacyIndex.getAllEmbeddings()) {
-        // Strip store prefix if present (format: "label:relativePath")
+      for (const e of legacyIndex.getAllEmbeddings(modelId)) {
         const key = e.filePath.includes(":") ? e.filePath.split(":").slice(1).join(":") : e.filePath;
         legacy.set(key, e.embedding);
       }
@@ -316,7 +314,7 @@ export class GnosysMaintenanceEngine {
         const embA = embeddingOf(a);
         const embB = embeddingOf(b);
 
-        if (!embA || !embB) continue;
+        if (!embA || !embB || embA.length !== embB.length) continue;
 
         const similarity = GnosysEmbeddings.cosineSimilarity(embA, embB);
 

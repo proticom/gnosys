@@ -1,3 +1,4 @@
+import { EmbeddingModelIdSchema } from "./embeddingModels.js";
 import path from "path";
 import fs from "fs/promises";
 import { fileURLToPath } from "url";
@@ -130,6 +131,18 @@ export async function runConfigSetCommand(
         let diffRow: { label: string; from: string; to: string } | null = null;
     
         switch (key) {
+          case "embedding-model": {
+            const parsed = EmbeddingModelIdSchema.safeParse(value);
+            if (!parsed.success) {
+              console.error(`Invalid embedding model "${value}". Allowed models: ${EmbeddingModelIdSchema.options.join(", ")}.`);
+              process.exitCode = 1;
+              return;
+            }
+            const model = parsed.data;
+            diffRow = { label: "embeddings.model", from: cfg.embeddings.model, to: model };
+            cfg.embeddings.model = model;
+            break;
+          }
           case "provider":
             if (!ALL_PROVIDERS.includes(value as LLMProviderName)) {
               printStatus("fail", `invalid provider \`${value}\``, `supported: ${validProviders}`);

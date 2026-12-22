@@ -132,7 +132,7 @@ describe("Phase 7a: GnosysDB + Migration", () => {
 
     it("getSchemaVersion returns current version", () => {
       const version = env.db.getSchemaVersion();
-      expect(version).toBe(5);
+      expect(version).toBe(6);
     });
         });
 

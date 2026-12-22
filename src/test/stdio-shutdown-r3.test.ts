@@ -127,8 +127,8 @@ GnosysDB.prototype.close = function () {
   closeDb.call(this);
   if (shuttingDown) console.error("r3 database closed");
 };
-GnosysEmbeddings.prototype.embed = async () => {
-  ${fault === "embedding" ? 'console.error("r3 embed started"); await new Promise(() => {});' : 'return new Float32Array(384).fill(1);'}
+GnosysEmbeddings.prototype.embedChunks = async () => {
+  ${fault === "embedding" ? 'console.error("r3 embed started"); await new Promise(() => {});' : 'return [[new Float32Array(384).fill(1)]];'}
 };
 ${fault === "cancel" || fault === "second-signal" ? `
 const tool = McpServer.prototype.tool;
@@ -249,7 +249,7 @@ function persisted(instance: Running): void {
   const db = new GnosysDB(path.join(instance.home, "brain"));
   try {
     expect(db.getAllMemories().map(memory => memory.title)).toContain(marker);
-    expect(db.getMemoriesForEmbedding("missing").map(memory => memory.title)).toContain(marker);
+    expect(db.getMemoriesForEmbedding({ kind: "missing" }).map(memory => memory.title)).toContain(marker);
   } finally { db.close(); }
 }
 

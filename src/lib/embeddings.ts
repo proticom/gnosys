@@ -1,12 +1,5 @@
 import { prepare } from "./sqliteStatement.js";
-/**
- * Gnosys Embeddings — Lazy-loaded semantic embedding engine.
- * Uses @huggingface/transformers (ONNX, pure Node) with all-MiniLM-L6-v2.
- * Model (~23 MB, 8-bit quantized) is downloaded only on first use and cached.
- * Embeddings are stored in SQLite as regeneratable sidecar data.
- */
 
-// Dynamic import keeps database features unavailable on unsupported Node versions.
 let Database: typeof import("node:sqlite").DatabaseSync | null = null;
 try {
   Database = (await import("node:sqlite")).DatabaseSync;
@@ -15,155 +8,179 @@ try {
 }
 import path from "path";
 import fs from "fs/promises";
+import { create as createDomain } from "node:domain";
 import { enableWAL } from "./lock.js";
 import { EmbeddingUnavailableError, embeddingFailureMessage } from "./embeddingHealth.js";
 
-// Type for the pipeline function from @huggingface/transformers
-type Pipeline = (texts: string[], options?: Record<string, unknown>) => Promise<{ tolist(): number[][] }>;
+import { z } from "zod";
+import { loadConfig } from "./config.js";
+import { EMBEDDING_MODELS, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingVisibility, type EmbeddingModelId } from "./embeddingModels.js";
 
-const MODEL_NAME = "Xenova/all-MiniLM-L6-v2";
+type Pipeline = {
+  (texts: string[], options: { pooling: "cls" | "mean"; normalize: boolean }): Promise<{ tolist(): unknown }>;
+  dispose?(): Promise<unknown>;
+  tokenizer: {
+    (texts: string[], options: Record<string, unknown>): unknown;
+    encode(text: string, options: { add_special_tokens: false }): number[];
+    decode(tokens: number[], options: { skip_special_tokens: true }): string;
+  };
+};
 
 export class GnosysEmbeddings {
-  private pipeline: Pipeline | null = null;
   private db: any = null;
-  private storePath: string;
-  private modelReady = false;
+  private modelColumn = "model_id";
+  private searchIndexPath: string | null = null;
+  private modelId: EmbeddingModelId | undefined;
+  private initialization: Promise<Pipeline> | null = null;
 
-  constructor(storePath: string) {
-    this.storePath = storePath;
+  constructor(private storePath: string, modelId?: EmbeddingModelId) {
+    this.modelId = modelId;
   }
 
-  /**
-   * Lazily initialize the embedding model. Downloads on first use (~23 MB).
-   * Cached in ~/.cache/gnosys or GNOSYS_CACHE_DIR.
-   */
-  async init(): Promise<void> {
-    if (this.modelReady) return;
+  async getModelId(): Promise<EmbeddingModelId> {
+    this.modelId ??= (await loadConfig(this.storePath)).embeddings.model;
+    return this.modelId;
+  }
 
-    // Set cache directory before importing transformers
-    const cacheDir =
-      process.env.GNOSYS_CACHE_DIR ||
-      path.join(
-        process.env.HOME || process.env.USERPROFILE || "/tmp",
-        ".cache",
-        "gnosys"
-      );
+  async init(): Promise<Pipeline> {
+    this.initialization ??= this.loadModel().catch((error: unknown) => {
+      this.initialization = null;
+      if (error instanceof EmbeddingUnavailableError) throw error;
+      throw new EmbeddingUnavailableError(`Embedding model failed: ${error instanceof Error ? error.message : String(error)}. Run gnosys doctor, then retry gnosys re-embed.`);
+    });
+    return this.initialization;
+  }
+
+  private async loadModel(): Promise<Pipeline> {
+    const modelId = await this.getModelId();
+    const cacheDir = process.env.GNOSYS_CACHE_DIR || path.join(
+      process.env.HOME || process.env.USERPROFILE || "/tmp", ".cache", "gnosys"
+    );
     await fs.mkdir(cacheDir, { recursive: true });
-    // NOTE: @huggingface/transformers does NOT honor HF_HOME/TRANSFORMERS_CACHE
-    // for its Node file cache (that's the Python huggingface_hub convention).
-    // It caches under its own `env.cacheDir`, which we set below after import.
-    // We still export the env vars for any adjacent tooling that reads them.
-    process.env.HF_HOME = cacheDir;
-    process.env.TRANSFORMERS_CACHE = cacheDir;
-
-    // Dynamic import — keeps @huggingface/transformers out of the main bundle.
-    // dtype 'q8' replaces the v2-era `quantized: true` option (8-bit quantized,
-    // ~23 MB vs ~90 MB for fp32). Smaller is fine for sentence embeddings.
-    // Use `any` here so `tsc` succeeds even when the optional dep is not installed
-    // (CI network-share-simulation job, fresh checkouts, etc.). The real type
-    // is only needed at runtime when the package is present.
-    // `any`: the optional dep may be absent at type-check time (see note above).
-    let transformers: any;
+    let transformers: typeof import("@huggingface/transformers");
     try {
       transformers = await import("@huggingface/transformers");
     } catch (error) {
       throw new EmbeddingUnavailableError(embeddingFailureMessage(error));
     }
-    // `env.cacheDir` is the actual knob transformers.js uses for its on-disk
-    // model cache. Without it the model lands in the package's own
-    // node_modules/.cache (wiped on reinstall) and GNOSYS_CACHE_DIR is silently
-    // ignored — it does NOT honor HF_HOME/TRANSFORMERS_CACHE. Access by property
-    // (not destructuring) so a mocked module without `env` doesn't throw.
-    if (transformers.env) transformers.env.cacheDir = cacheDir;
-    const pipeline = transformers.pipeline;
-    this.pipeline = (await pipeline("feature-extraction", MODEL_NAME, {
-      dtype: "q8",
-    })) as unknown as Pipeline;
-
-    this.modelReady = true;
+    transformers.env.cacheDir = cacheDir;
+    const pipeline = await new Promise<Pipeline>((resolve, reject) => {
+      const loading = createDomain();
+      let failed = false;
+      const fail = (error: unknown) => { failed = true; reject(error); };
+      loading.on("error", fail);
+      loading.run(() => {
+        transformers.pipeline("feature-extraction", modelId, { dtype: EMBEDDING_MODELS[modelId].dtype })
+          .then((pipeline: Pipeline) => {
+            setImmediate(() => {
+              if (failed) {
+                void pipeline.dispose?.().catch(fail);
+                return;
+              }
+              loading.off("error", fail);
+              resolve(pipeline);
+            });
+          }, fail);
+      });
+    });
+    // transformers.js feature-extraction omits max_length; its tokenizer accepts it.
+    pipeline.tokenizer = new Proxy(pipeline.tokenizer, {
+      apply(target, receiver, [texts, options]) {
+        return Reflect.apply(target, receiver, [texts, { ...options, max_length: EMBEDDING_MODELS[modelId].chunkTokens }]);
+      },
+    });
+    return pipeline;
   }
 
-  /**
-   * Open (or create) the embeddings SQLite table.
-   * Stored in the same .config/search.db used by FTS5 search,
-   * or a separate embeddings.db if search.db isn't writable.
-   */
   openDb(): any {
-    if (this.db) return this.db;
-    if (!Database) return null;  // Native module not available
+    if (this.db && this.modelColumn === "model_id") return this.db;
+    if (!Database) return null;
 
-    const dbPath = path.join(this.storePath, ".config", "embeddings.db");
-    try {
-      this.db = new Database(dbPath);
-      enableWAL(this.db);
-    } catch {
-      // Fallback to in-memory
-      this.db = new Database(":memory:");
+    if (!this.db) {
+      const dbPath = path.join(this.storePath, ".config", "embeddings.db");
+      try {
+        this.db = new Database(dbPath);
+      } catch {
+        this.db = new Database(":memory:");
+      }
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS embeddings (
+          file_path TEXT PRIMARY KEY,
+          embedding BLOB NOT NULL,
+          content_hash TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}'
+        );
+      `);
     }
 
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS embeddings (
-        file_path TEXT PRIMARY KEY,
-        embedding BLOB NOT NULL,
-        content_hash TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-    `);
-
+    const columns = prepare(this.db, "PRAGMA table_info(embeddings)").all() as Array<{ name: string }>;
+    this.modelColumn = columns.some((column) => column.name === "model_id") ? "model_id" : `'${MINILM_MODEL}'`;
     return this.db;
   }
 
-  /**
-   * Embed a single text string. Returns a Float32Array of dimension 384.
-   */
   async embed(text: string): Promise<Float32Array> {
-    try {
-      await this.init();
-      if (!this.pipeline) throw new Error("Embedding model not initialized");
-      const output = await this.pipeline([text], { pooling: "mean", normalize: true });
-      return new Float32Array(output.tolist()[0]);
-    } catch (error) {
-      if (error instanceof EmbeddingUnavailableError) throw error;
-      throw new EmbeddingUnavailableError(`Embedding model failed: ${error instanceof Error ? error.message : String(error)}. Run gnosys doctor, then retry gnosys reindex.`);
-    }
+    return (await this.embedBatch([text]))[0];
   }
 
-  /**
-   * Embed multiple texts in a batch.
-   */
+  async embedChunks(texts: string[]): Promise<Float32Array[][]> {
+    if (texts.length === 0) return [];
+    const pipeline = await this.init();
+    const model = EMBEDDING_MODELS[await this.getModelId()];
+    const span = model.chunkTokens - 2;
+    const chunks = texts.map((text) => {
+      const ids = pipeline.tokenizer.encode(text, { add_special_tokens: false });
+      if (ids.length <= span) return [text];
+      const parts: string[] = [];
+      for (let start = 0; start < ids.length; start += span - model.overlap) {
+        parts.push(pipeline.tokenizer.decode(ids.slice(start, start + span), { skip_special_tokens: true }));
+        if (start + span >= ids.length) break;
+      }
+      return parts;
+    });
+    const vectors = await this.embedBatch(chunks.flat());
+    let offset = 0;
+    return chunks.map((parts) => {
+      const result = vectors.slice(offset, offset + parts.length);
+      offset += parts.length;
+      return result;
+    });
+  }
+
   async embedBatch(texts: string[]): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
-    await this.init();
-    if (!this.pipeline) throw new Error("Embedding model not initialized");
-
-    const results: Float32Array[] = [];
-    // Process in batches of 32 to manage memory
-    const batchSize = 32;
-    for (let i = 0; i < texts.length; i += batchSize) {
-      const batch = texts.slice(i, i + batchSize);
-      const output = await this.pipeline(batch, { pooling: "mean", normalize: true });
-      const nested = output.tolist();
-      for (const vec of nested) {
-        results.push(new Float32Array(vec));
+    const pipeline = await this.init();
+    const model = EMBEDDING_MODELS[await this.getModelId()];
+    const order = texts.map((text, index) => ({
+      text, index,
+      length: Math.min(pipeline.tokenizer.encode(text, { add_special_tokens: false }).length + 2, model.chunkTokens),
+    })).sort((a, b) => a.length - b.length);
+    const results: Float32Array[] = new Array(texts.length);
+    try {
+      for (const item of order) {
+        const output = await pipeline([item.text], { pooling: model.pooling, normalize: true });
+        const [vector] = z.array(z.array(z.number().finite()).length(model.dims)).length(1).parse(output.tolist());
+        results[item.index] = new Float32Array(vector);
       }
+      return results;
+    } catch (error) {
+      throw new EmbeddingUnavailableError(`Embedding model failed: ${error instanceof Error ? error.message : String(error)}. Run gnosys doctor, then retry gnosys re-embed.`);
     }
-    return results;
   }
 
-  /**
-   * Store an embedding in SQLite.
-   */
   storeEmbedding(filePath: string, embedding: Float32Array, contentHash: string): void {
     const db = this.openDb();
+    if (this.modelColumn !== "model_id") {
+      db.exec(`ALTER TABLE embeddings ADD COLUMN model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}'`);
+      this.modelColumn = "model_id";
+    }
+    enableWAL(db);
     const buffer = Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength);
     prepare(db, 
-      "INSERT OR REPLACE INTO embeddings (file_path, embedding, content_hash, updated_at) VALUES (?, ?, ?, ?)"
-    ).run(filePath, buffer, contentHash, new Date().toISOString());
+      "INSERT OR REPLACE INTO embeddings (file_path, embedding, content_hash, updated_at, model_id) VALUES (?, ?, ?, ?, ?)"
+    ).run(filePath, buffer, contentHash, new Date().toISOString(), this.modelId ?? MINILM_MODEL);
   }
 
-  /**
-   * Get a stored embedding by file path.
-   */
   getEmbedding(filePath: string): Float32Array | null {
     const db = this.openDb();
     const row = prepare(db, "SELECT embedding FROM embeddings WHERE file_path = ?").get(filePath) as
@@ -173,18 +190,39 @@ export class GnosysEmbeddings {
     return new Float32Array(row.embedding.buffer, row.embedding.byteOffset, row.embedding.byteLength / 4);
   }
 
-  /**
-   * Get all stored embeddings.
-   */
-  getAllEmbeddings(): { filePath: string; embedding: Float32Array; contentHash: string }[] {
+  getEmbeddingCoverage(modelId: EmbeddingModelId, visibility: EmbeddingVisibility): EmbeddingCoverage {
     const db = this.openDb();
-    const rows = prepare(db, "SELECT file_path, embedding, content_hash FROM embeddings").all() as {
+    const modelColumn = this.modelColumn === "model_id" ? "e.model_id" : this.modelColumn;
+    if (visibility.kind === "index") {
+      if (this.searchIndexPath !== visibility.path) {
+        if (this.searchIndexPath) db.exec("DETACH DATABASE search_index");
+        prepare(db, "ATTACH DATABASE ? AS search_index").run(visibility.path);
+        this.searchIndexPath = visibility.path;
+      }
+      return prepare(db, `
+        SELECT COUNT(*) FILTER (WHERE ${modelColumn} = ?) AS matched,
+          COUNT(*) FILTER (WHERE ${modelColumn} <> ?) AS mismatched
+        FROM search_index.search_metadata m JOIN embeddings e ON e.file_path = m.relative_path
+        ${visibility.activeOnly ? "WHERE COALESCE(m.status, 'active') = 'active' AND m.tier = 'active' AND NULLIF(m.superseded_by, '') IS NULL" : ""}
+      `).get(modelId, modelId) as EmbeddingCoverage;
+    }
+    return prepare(db, `
+      SELECT COUNT(*) FILTER (WHERE ${modelColumn} = ?) AS matched,
+        COUNT(*) FILTER (WHERE ${modelColumn} <> ?) AS mismatched
+      FROM json_each(?) p JOIN embeddings e ON e.file_path = p.value
+    `).get(modelId, modelId, visibility.json) as EmbeddingCoverage;
+  }
+
+  getAllEmbeddings(modelId?: EmbeddingModelId): { filePath: string; embedding: Float32Array; contentHash: string }[] {
+    const db = this.openDb();
+    const rows = prepare(db, `SELECT file_path, embedding, content_hash, ${this.modelColumn} AS model_id FROM embeddings`).all() as {
       file_path: string;
       embedding: Buffer;
       content_hash: string;
+      model_id: string;
     }[];
 
-    return rows.map((r) => ({
+    return rows.filter((row) => !modelId || row.model_id === modelId).map((r) => ({
       filePath: r.file_path,
       embedding: new Float32Array(r.embedding.buffer, r.embedding.byteOffset, r.embedding.byteLength / 4),
       contentHash: r.content_hash,
@@ -262,6 +300,7 @@ export class GnosysEmbeddings {
       // ignore
     }
     this.db = null;
+    this.searchIndexPath = null;
   }
 }
 
