@@ -18,7 +18,7 @@ function copyMemory(source: GnosysDB, target: GnosysDB, memory: DbMemory): void 
   const chunks = sourceChunks ?? targetChunks;
   target.transaction(() => {
     target.insertMemory({ ...memory, embedding: null });
-    if (chunks) target.replaceEmbeddingChunks(memory.id, chunks.modelId, chunks.vectors);
+    if (chunks) target.replaceEmbeddingChunks(memory.id, chunks.modelId, chunks.vectors, "copy", chunks.dtype);
   });
 }
 

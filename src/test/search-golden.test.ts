@@ -87,7 +87,7 @@ beforeEach(async () => {
     });
   }
 
-  for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
+  for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding], "inference");
   dbSearch = new GnosysDbSearch(env.db);
 });
 

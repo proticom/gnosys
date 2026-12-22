@@ -114,7 +114,7 @@ describe("embedding-health phase (v5.13.0)", () => {
   it("skips cleanly when every memory is already embedded", async () => {
     const vec = Buffer.from(new Float32Array([1, 2, 3, 4]).buffer);
     for (let i = 1; i <= 3; i++) {
-      db.replaceEmbeddingChunks(`iso-${i}`, DEFAULT_EMBEDDING_MODEL, [vec]);
+      db.replaceEmbeddingChunks(`iso-${i}`, DEFAULT_EMBEDDING_MODEL, [vec], "inference");
     }
 
     const engine = new GnosysDreamEngine(db, baseConfig(), decayOnlyDream);
@@ -129,8 +129,8 @@ describe("embedding-health phase (v5.13.0)", () => {
   it.each([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL] satisfies EmbeddingModelId[])("reports mixed coverage for %s without automatically re-embedding", async (model) => {
     const other = model === DEFAULT_EMBEDDING_MODEL ? MINILM_MODEL : DEFAULT_EMBEDDING_MODEL;
     const vec = Buffer.from(new Float32Array([1, 0]).buffer);
-    db.replaceEmbeddingChunks("iso-1", model, [vec]);
-    db.replaceEmbeddingChunks("iso-2", other, [vec]);
+    db.replaceEmbeddingChunks("iso-1", model, [vec], "inference");
+    db.replaceEmbeddingChunks("iso-2", other, [vec], "inference");
     const init = vi.spyOn(GnosysEmbeddings.prototype, "init").mockRejectedValue(new Error("Must not download"));
     const progress = vi.fn();
     const report = await new GnosysDreamEngine(db, { ...baseConfig(), embeddings: { model } }, decayOnlyDream).dream(progress);

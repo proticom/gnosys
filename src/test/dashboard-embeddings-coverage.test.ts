@@ -41,7 +41,7 @@ describe("dashboard reports embedding coverage from the central DB", () => {
     db.insertMemory(makeMemory({ id: "emb-3", embedding: vector(), tier: "archive" }));
     db.insertMemory(makeMemory({ id: "bare-1" }));
     db.insertMemory(makeMemory({ id: "bare-2" }));
-    db.replaceEmbeddingChunks("emb-1", DEFAULT_EMBEDDING_MODEL, [vector()]);
+    db.replaceEmbeddingChunks("emb-1", DEFAULT_EMBEDDING_MODEL, [vector()], "inference");
 
     const data = await collect();
 
@@ -61,8 +61,8 @@ describe("dashboard reports embedding coverage from the central DB", () => {
   it("shows full coverage for a configured MiniLM model without a re-embed hint", async () => {
     db.insertMemory(makeMemory({ id: "full-1", embedding: vector() }));
     db.insertMemory(makeMemory({ id: "full-2", embedding: vector() }));
-    db.replaceEmbeddingChunks("full-1", MINILM_MODEL, [vector()]);
-    db.replaceEmbeddingChunks("full-2", MINILM_MODEL, [vector()]);
+    db.replaceEmbeddingChunks("full-1", MINILM_MODEL, [vector()], "inference");
+    db.replaceEmbeddingChunks("full-2", MINILM_MODEL, [vector()], "inference");
 
     const data = await collectDashboardData(new GnosysResolver(), { ...DEFAULT_CONFIG, embeddings: { model: MINILM_MODEL } }, "test", db);
 

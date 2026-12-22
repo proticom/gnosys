@@ -25,7 +25,7 @@ describe("embedding failures preserve keyword recall", () => {
       relevance: "jwt authentication",
       embedding: Buffer.from(new Float32Array([1, 0, 0]).buffer),
     }));
-    db.replaceEmbeddingChunks("auth-001", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array([1, 0, 0]).buffer)]);
+    db.replaceEmbeddingChunks("auth-001", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array([1, 0, 0]).buffer)], "inference");
     keyword = new GnosysSearch(directory);
   });
 

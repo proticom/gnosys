@@ -34,8 +34,10 @@ it("migrates v5 MiniLM vectors without embedding and reopens idempotently", asyn
   raw.close();
   for (let i = 0; i < 2; i++) {
     env.db = new GnosysDB(env.tmpDir);
-    expect(env.db.getSchemaVersion()).toBe(6);
+    expect(env.db.getSchemaVersion()).toBe(7);
     expect(env.db.getEmbeddingChunks(MINILM_MODEL)).toEqual([{ id: "legacy", chunk_index: 0, vector: vector(1, 0), dims: 2 }]);
+    expect(env.db.getEmbeddingCoverage(MINILM_MODEL)).toEqual({ matched: 1, mismatched: 0 });
+    expect(env.db.getMemoriesForEmbedding({ kind: "pending", modelId: MINILM_MODEL })).toEqual([]);
     expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL)).toEqual([]);
     const warning = vi.spyOn(console, "error").mockImplementation(() => {});
     const results = await new GnosysDbSearch(env.db).hybridSearch("Test Memory", 5, "semantic", async () => new Float32Array([1, 0]));
@@ -47,11 +49,11 @@ it("migrates v5 MiniLM vectors without embedding and reopens idempotently", asyn
 
 it("replaces chunks atomically, preserves coverage, and invalidates changed embedding text", () => {
   env.db.insertMemory(makeMemory({ id: "a" }));
-  env.db.replaceEmbeddingChunks("a", DEFAULT_EMBEDDING_MODEL, [vector(1, 0), vector(0, 1)]);
+  env.db.replaceEmbeddingChunks("a", DEFAULT_EMBEDDING_MODEL, [vector(1, 0), vector(0, 1)], "inference");
   expect(env.db.getEmbeddingCount()).toBe(1);
   expect(env.db.countMemoriesMissingEmbedding()).toBe(0);
   expect(env.db.getEmbedding("a")).toBeNull();
-  expect(() => env.db.replaceEmbeddingChunks("a", MINILM_MODEL, [vector(5, 5), Buffer.from([1, 2, 3])])).toThrow();
+  expect(() => env.db.replaceEmbeddingChunks("a", MINILM_MODEL, [vector(5, 5), Buffer.from([1, 2, 3])], "inference")).toThrow();
   expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).map((entry) => entry.vector)).toEqual([vector(1, 0), vector(0, 1)]);
   expect(env.db.getEmbedding("a")).toBeNull();
   env.db.updateMemory("a", { reinforcement_count: 4 });
@@ -63,11 +65,11 @@ it("replaces chunks atomically, preserves coverage, and invalidates changed embe
 
 it("uses each memory's best chunk and excludes invisible memories and other dimensions", async () => {
   for (const id of ["best", "second", "other-model", "bad-dims"]) env.db.insertMemory(makeMemory({ id, title: id }));
-  env.db.replaceEmbeddingChunks("best", DEFAULT_EMBEDDING_MODEL, [vector(0, 1), vector(1, 0), vector(1, 0)]);
-  env.db.replaceEmbeddingChunks("second", DEFAULT_EMBEDDING_MODEL, [vector(0.6, 0.8)]);
-  env.db.replaceEmbeddingChunks("other-model", MINILM_MODEL, [vector(1, 0)]);
+  env.db.replaceEmbeddingChunks("best", DEFAULT_EMBEDDING_MODEL, [vector(0, 1), vector(1, 0), vector(1, 0)], "inference");
+  env.db.replaceEmbeddingChunks("second", DEFAULT_EMBEDDING_MODEL, [vector(0.6, 0.8)], "inference");
+  env.db.replaceEmbeddingChunks("other-model", MINILM_MODEL, [vector(1, 0)], "inference");
   env.db.updateMemory("other-model", { status: "archived", tier: "archive" });
-  env.db.replaceEmbeddingChunks("bad-dims", DEFAULT_EMBEDDING_MODEL, [vector(1, 0, 0)]);
+  env.db.replaceEmbeddingChunks("bad-dims", DEFAULT_EMBEDDING_MODEL, [vector(1, 0, 0)], "inference");
   const results = await new GnosysDbSearch(env.db).hybridSearch("query", 10, "semantic", async () => new Float32Array([1, 0]), true);
   expect(results.map((result) => result.memoryId)).toEqual(["best", "second"]);
   expect(results[0].score).toBe(1);
@@ -119,7 +121,7 @@ describe("explicit resumable re-embedding", () => {
     expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 1, total: 1 });
     expect(groupSizes).toEqual([512, 1, 1]);
     expect(env.db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL)).toEqual({ matched: 513, mismatched: 0 });
-    expect(env.db.getMemoryEmbeddingChunks("group-0")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0)] });
+    expect(env.db.getMemoryEmbeddingChunks("group-0")).toEqual({ dtype: "fp32", modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0)] });
   });
 
   it("commits complete memories, resumes after failure, and skips completed work on a second run", async () => {
@@ -155,7 +157,7 @@ it("falls back within a project even when another project has the configured mod
   env.db.insertMemory(makeMemory({ id: "a", title: "Scoped authentication", project_id: "project-a", scope: "project" }));
   env.db.insertMemory(makeMemory({ id: "b", title: "Other project", project_id: "project-b", scope: "project" }));
   env.db.updateEmbedding("a", vector(1, 0));
-  env.db.replaceEmbeddingChunks("b", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)]);
+  env.db.replaceEmbeddingChunks("b", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)], "inference");
   const query = vi.fn(async () => new Float32Array([1, 0]));
   vi.spyOn(console, "error").mockImplementation(() => {});
   const results = await new GnosysDbSearch(env.db).hybridSearch("authentication", 5, "semantic", query, false, { projectId: "project-a" });
@@ -166,7 +168,7 @@ it("falls back within a project even when another project has the configured mod
 it("resumes an interrupted --all rebuild even when all original vectors used the configured model", async () => {
   for (const id of ["a", "b"]) {
     env.db.insertMemory(makeMemory({ id, modified: id === "a" ? "2026-01-02" : "2026-01-01" }));
-    env.db.replaceEmbeddingChunks(id, DEFAULT_EMBEDDING_MODEL, [vector(9, 9)]);
+    env.db.replaceEmbeddingChunks(id, DEFAULT_EMBEDDING_MODEL, [vector(9, 9)], "inference");
   }
   const embedder = {
     getModelId: async (): Promise<typeof DEFAULT_EMBEDDING_MODEL> => DEFAULT_EMBEDDING_MODEL,
@@ -208,10 +210,10 @@ it("does not save stale inference after a memory changes", async () => {
 it.each<EmbeddingModelId>([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL])("preserves two %s chunks when unchanged content is re-saved without an embedding", (modelId) => {
   const memory = makeMemory({ id: "resaved", content: "Two chunks" });
   env.db.insertMemory(memory);
-  env.db.replaceEmbeddingChunks("resaved", modelId, [vector(1, 0), vector(0, 1)]);
+  env.db.replaceEmbeddingChunks("resaved", modelId, [vector(1, 0), vector(0, 1)], "inference");
   env.db.insertMemory(memory);
   expect(env.db.getMemoryEmbeddingChunks("resaved")).toEqual({
-    modelId, vectors: [vector(1, 0), vector(0, 1)],
+    modelId, dtype: "fp32", vectors: [vector(1, 0), vector(0, 1)],
   });
   expect(env.db.getEmbedding("resaved")).toEqual(modelId === MINILM_MODEL ? vector(1, 0) : null);
   env.db.insertMemory({ ...memory, content: "Changed" });
@@ -228,18 +230,18 @@ it("preserves model-tagged chunks across upserts, push, pull, and metadata-only 
   try {
     const memory = makeMemory({ id: "synced", content: "Two chunks", modified: "2026-01-01" });
     env.db.insertMemory(memory);
-    env.db.replaceEmbeddingChunks("synced", DEFAULT_EMBEDDING_MODEL, [vector(1, 0), vector(0, 1)]);
+    env.db.replaceEmbeddingChunks("synced", DEFAULT_EMBEDDING_MODEL, [vector(1, 0), vector(0, 1)], "inference");
     const stored = env.db.getMemory("synced")!;
     env.db.insertMemory({ ...stored, reinforcement_count: 2 });
     expect(env.db.getEmbeddingChunks(DEFAULT_EMBEDDING_MODEL).length).toBe(2);
     expect((await push.push()).errors).toEqual([]);
     expect((await pull.pull()).errors).toEqual([]);
-    expect(receiver.db.getMemoryEmbeddingChunks("synced")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)] });
+    expect(receiver.db.getMemoryEmbeddingChunks("synced")).toEqual({ dtype: "fp32", modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)] });
     receiver.db.setMeta("remote_last_synced_at", "2026-01-02");
     receiver.db.beginEmbeddingRebuild(DEFAULT_EMBEDDING_MODEL);
     remote.db.updateMemory("synced", { modified: "2026-01-03", reinforcement_count: 3 });
     expect((await pull.pull()).errors).toEqual([]);
-    expect(receiver.db.getMemoryEmbeddingChunks("synced")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)] });
+    expect(receiver.db.getMemoryEmbeddingChunks("synced")).toEqual({ dtype: "fp32", modelId: DEFAULT_EMBEDDING_MODEL, vectors: [vector(1, 0), vector(0, 1)] });
     expect(receiver.db.getMemory("synced")?.reinforcement_count).toBe(3);
     expect(receiver.db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL)).toEqual({ matched: 0, mismatched: 1 });
     expect(receiver.db.getMemoriesForEmbedding({ kind: "pending", modelId: DEFAULT_EMBEDDING_MODEL }).map((row) => row.id)).toEqual(["synced"]);
@@ -257,7 +259,7 @@ it.each(["semantic", "hybrid"] as const)("keeps %s keyword-only during partial m
     env.db.insertMemory(makeMemory({ id, title: "Authentication " + id }));
     env.db.updateEmbedding(id, vector(1, 0));
   }
-  env.db.replaceEmbeddingChunks("converted", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)]);
+  env.db.replaceEmbeddingChunks("converted", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)], "inference");
   const warning = vi.spyOn(console, "error").mockImplementation(() => {});
   const query = vi.fn(async () => new Float32Array([1, 0]));
   const results = await new GnosysDbSearch(env.db).hybridSearch("Authentication", 5, mode, query);
@@ -269,7 +271,7 @@ it.each(["semantic", "hybrid"] as const)("keeps %s keyword-only during partial m
 
 it.each(["semantic", "hybrid"] as const)("runs %s with complete model coverage while ignoring memories without vectors", async (mode) => {
   for (const id of ["covered", "missing"]) env.db.insertMemory(makeMemory({ id, title: "Authentication " + id }));
-  env.db.replaceEmbeddingChunks("covered", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)]);
+  env.db.replaceEmbeddingChunks("covered", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)], "inference");
   const query = vi.fn(async () => new Float32Array([1, 0]));
   const coverage = vi.spyOn(env.db, "getEmbeddingCoverage");
   const keyword = new GnosysSearch(env.tmpDir);
@@ -297,7 +299,7 @@ it("counts only visible model mismatches before loading the query model", async 
     env.db.insertMemory(makeMemory({ id, scope, project_id, status, tier, superseded_by }));
     env.db.updateEmbedding(id, vector(1, 0));
   }
-  env.db.replaceEmbeddingChunks("covered", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)]);
+  env.db.replaceEmbeddingChunks("covered", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)], "inference");
   expect(env.db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL, true, { projectId: "here" })).toEqual({ matched: 1, mismatched: 2 });
   expect(env.db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL, false, { projectId: "here" })).toEqual({ matched: 1, mismatched: 4 });
   const keyword = new GnosysSearch(env.tmpDir);
@@ -320,7 +322,7 @@ it("counts only visible model mismatches before loading the query model", async 
 it("returns scoped keyword hits when only a foreign project has vectors", async () => {
   env.db.insertMemory(makeMemory({ id: "local", title: "Authentication", project_id: "here", scope: "project" }));
   env.db.insertMemory(makeMemory({ id: "foreign", project_id: "elsewhere", scope: "project" }));
-  env.db.replaceEmbeddingChunks("foreign", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)]);
+  env.db.replaceEmbeddingChunks("foreign", DEFAULT_EMBEDDING_MODEL, [vector(1, 0)], "inference");
   const keyword = new GnosysSearch(env.tmpDir);
   const embeddings = new GnosysEmbeddings(env.tmpDir);
   const coverage = vi.spyOn(env.db, "getEmbeddingCoverage");

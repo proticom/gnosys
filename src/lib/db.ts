@@ -1,4 +1,4 @@
-import { DEFAULT_EMBEDDING_MODEL, EmbeddingModelIdSchema, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingModelId } from "./embeddingModels.js";
+import { DEFAULT_EMBEDDING_MODEL, EMBEDDING_MODELS, embeddingMatchSql, EmbeddingModelIdSchema, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingModelId } from "./embeddingModels.js";
 import type { SQLInputValue } from "node:sqlite";
 import { sqliteErrorCode } from "./sqliteError.js";
 import { prepare } from "./sqliteStatement.js";
@@ -187,7 +187,7 @@ export interface MigrationStats {
   ftsBuild: boolean;
 }
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 const EMBEDDING_REBUILD_PREFIX = "embedding-rebuild:";
 
 const FTS_SOURCE_COLUMNS = ["id", "title", "category", "tags", "relevance", "content", "summary"] as const;
@@ -211,6 +211,7 @@ CREATE TABLE IF NOT EXISTS memory_chunk_vectors (
   chunk_index INTEGER NOT NULL CHECK(chunk_index >= 0),
   vector BLOB NOT NULL,
   model_id TEXT NOT NULL,
+  dtype TEXT,
   dims INTEGER NOT NULL CHECK(typeof(dims) = 'integer' AND dims > 0 AND length(vector) = dims * 4),
   PRIMARY KEY(memory_id, chunk_index)
 );
@@ -1093,6 +1094,13 @@ export class GnosysDB {
       `);
     }
 
+    if (fromVersion < 7 && prepare(this.db, `
+      SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_chunk_vectors'
+      AND NOT EXISTS (SELECT 1 FROM pragma_table_info('memory_chunk_vectors') WHERE name = 'dtype')
+    `).get()) {
+      this.db.exec("ALTER TABLE memory_chunk_vectors ADD COLUMN dtype TEXT");
+    }
+
     const memoryCols = new Set(
       (prepare(this.db, "PRAGMA table_info(memories)").all() as Array<{ name: string }>).map((c) => c.name),
     );
@@ -1713,13 +1721,18 @@ export class GnosysDB {
     selection: { kind: "missing" | "all" } | { kind: "pending"; modelId: EmbeddingModelId },
     limit?: number,
   ): Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }> {
-    const where = selection.kind === "missing" ? "WHERE embedding IS NULL AND NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id)" : selection.kind === "pending"
-      ? "WHERE NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id AND model_id = ?) OR EXISTS (SELECT 1 FROM gnosys_meta WHERE key = ? || memories.id AND value = ?)" : "";
+    let where = selection.kind === "missing" ? "WHERE embedding IS NULL AND NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id)" : "";
+    let params: Array<string | number> = [];
+    if (selection.kind === "pending") {
+      const match = embeddingMatchSql(selection.modelId);
+      where = `WHERE NOT EXISTS (SELECT 1 FROM memory_chunk_vectors WHERE memory_id = memories.id GROUP BY memory_id HAVING MIN(${match.clause})) OR EXISTS (SELECT 1 FROM gnosys_meta WHERE key = ? || memories.id AND value = ?)`;
+      params = [...match.params, EMBEDDING_REBUILD_PREFIX, selection.modelId];
+    }
     const lim = limit && limit > 0 ? ` LIMIT ${Math.floor(limit)}` : "";
     return this.withRecovery(() =>
       this.prep(
         `SELECT id, title, relevance, tags, content FROM memories ${where} ORDER BY modified DESC${lim}`,
-      ).all(...(selection.kind === "pending" ? [selection.modelId, EMBEDDING_REBUILD_PREFIX, selection.modelId] : [])) as Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }>,
+      ).all(...params) as Array<{ id: string; title: string; relevance: string | null; tags: string; content: string }>,
     );
   }
 
@@ -1749,13 +1762,13 @@ export class GnosysDB {
     this.replaceEmbeddingChunks(id, MINILM_MODEL, [embedding]);
   }
 
-  replaceEmbeddingChunks(id: string, modelId: EmbeddingModelId, vectors: Buffer[], source: "inference" | "copy" = "copy"): void {
+  replaceEmbeddingChunks(id: string, modelId: EmbeddingModelId, vectors: Buffer[], source: "inference" | "copy" = "copy", dtype: string | null = null): void {
     if (vectors.length === 0) throw new Error("A memory must have at least one embedding chunk");
     this.transaction(() => {
       prepare(this.db, "UPDATE memories SET embedding = ? WHERE id = ?").run(modelId === MINILM_MODEL ? vectors[0] : null, id);
       prepare(this.db, "DELETE FROM memory_chunk_vectors WHERE memory_id = ?").run(id);
-      const insert = prepare(this.db, "INSERT INTO memory_chunk_vectors(memory_id, chunk_index, vector, model_id, dims) VALUES (?, ?, ?, ?, ?)");
-      vectors.forEach((vector, index) => { insert.run(id, index, vector, modelId, vector.byteLength / 4); });
+      const insert = prepare(this.db, "INSERT INTO memory_chunk_vectors(memory_id, chunk_index, vector, model_id, dims, dtype) VALUES (?, ?, ?, ?, ?, ?)");
+      vectors.forEach((vector, index) => { insert.run(id, index, vector, modelId, vector.byteLength / 4, source === "inference" ? EMBEDDING_MODELS[modelId].dtype : dtype); });
       if (source === "inference") {
         prepare(this.db, "DELETE FROM gnosys_meta WHERE key = ? AND value = ?").run(`${EMBEDDING_REBUILD_PREFIX}${id}`, modelId);
       }
@@ -1764,27 +1777,29 @@ export class GnosysDB {
 
   getEmbeddingChunks(modelId: EmbeddingModelId, activeOnly = false, visibility?: ProjectVisibility): Array<{ id: string; chunk_index: number; vector: Buffer; dims: number }> {
     const vis = visibilitySql(visibility, "m.");
+    const match = embeddingMatchSql(modelId, "c.model_id", "c.dtype");
     return this.withRecovery(() => this.prep(`
       SELECT m.id, c.chunk_index, c.vector, c.dims FROM memory_chunk_vectors c
-      JOIN memories m ON m.id = c.memory_id WHERE c.model_id = ?
+      JOIN memories m ON m.id = c.memory_id WHERE ${match.clause}
       ${activeOnly ? "AND COALESCE(m.status, 'active') = 'active' AND NULLIF(m.superseded_by, '') IS NULL AND m.tier = 'active'" : ""}${vis.clause}
       ORDER BY m.id, c.chunk_index
-    `).all(modelId, ...vis.params) as Array<{ id: string; chunk_index: number; vector: Buffer; dims: number }>);
+    `).all(...match.params, ...vis.params) as Array<{ id: string; chunk_index: number; vector: Buffer; dims: number }>);
   }
 
   getEmbeddingCoverage(modelId: EmbeddingModelId, activeOnly = false, visibility?: ProjectVisibility): EmbeddingCoverage {
     const vis = visibilitySql(visibility, "m.");
+    const match = embeddingMatchSql(modelId, "c.model_id", "c.dtype");
     return this.withRecovery(() => this.prep(`
       SELECT COALESCE(SUM(matches), 0) AS matched, COUNT(*) - COALESCE(SUM(matches), 0) AS mismatched
       FROM (
-        SELECT (r.key IS NULL AND COALESCE(MAX(c.model_id = ?), 0)) AS matches
+        SELECT (r.key IS NULL AND COALESCE(MIN(${match.clause}), 0)) AS matches
         FROM memories m LEFT JOIN memory_chunk_vectors c ON c.memory_id = m.id
         LEFT JOIN gnosys_meta r ON r.key = ? || m.id AND r.value = ?
         WHERE (m.embedding IS NOT NULL OR c.memory_id IS NOT NULL OR r.key IS NOT NULL)
         ${activeOnly ? "AND COALESCE(m.status, 'active') = 'active' AND NULLIF(m.superseded_by, '') IS NULL AND m.tier = 'active'" : ""}${vis.clause}
         GROUP BY m.id
       )
-    `).get(modelId, EMBEDDING_REBUILD_PREFIX, modelId, ...vis.params) as EmbeddingCoverage);
+    `).get(...match.params, EMBEDDING_REBUILD_PREFIX, modelId, ...vis.params) as EmbeddingCoverage);
   }
 
   beginEmbeddingRebuild(modelId: EmbeddingModelId): void {
@@ -1795,14 +1810,16 @@ export class GnosysDB {
     });
   }
 
-  getMemoryEmbeddingChunks(id: string): { modelId: EmbeddingModelId; vectors: Buffer[] } | null {
+  getMemoryEmbeddingChunks(id: string): { modelId: EmbeddingModelId; dtype: string | null; vectors: Buffer[] } | null {
     const rows = this.withRecovery(() => this.prep(
-      "SELECT model_id, vector FROM memory_chunk_vectors WHERE memory_id = ? ORDER BY chunk_index",
-    ).all(id) as Array<{ model_id: string; vector: Buffer }>);
+      "SELECT model_id, dtype, vector FROM memory_chunk_vectors WHERE memory_id = ? ORDER BY chunk_index",
+    ).all(id) as Array<{ model_id: string; dtype: string | null; vector: Buffer }>);
     if (rows.length === 0) return null;
     const modelId = EmbeddingModelIdSchema.parse(rows[0].model_id);
     if (rows.some((row) => row.model_id !== modelId)) throw new Error(`Mixed embedding models for memory ${id}`);
-    return { modelId, vectors: rows.map((row) => row.vector) };
+    const dtype = rows[0].dtype;
+    if (rows.some((row) => row.dtype !== dtype)) throw new Error(`Mixed embedding dtypes for memory ${id}`);
+    return { modelId, dtype, vectors: rows.map((row) => row.vector) };
   }
 
   getEmbedding(id: string): Buffer | null {

@@ -125,7 +125,7 @@ function assertMigratedToCurrent(dir: string, opts: { projectId?: string | null 
   const dbFile = path.join(dir, "gnosys.db");
   const raw = new Database(dbFile);
 
-  expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(6);
+  expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(7);
 
   const mcols = (raw.prepare("PRAGMA table_info(memories)").all() as Array<{ name: string }>).map((c) => c.name);
   expect(mcols).toEqual(expect.arrayContaining([
@@ -175,14 +175,14 @@ function assertMigratedToCurrent(dir: string, opts: { projectId?: string | null 
 }
 
 describe("v5.x migration matrix", () => {
-  it("migrates a v1 DB to current (user_version=6)", () => {
+  it("migrates a v1 DB to current (user_version=7)", () => {
     seedV1(path.join(tmp, "gnosys.db"));
     const db = new GnosysDB(tmp);
     db.close();
     assertMigratedToCurrent(tmp, { projectId: null });
   });
 
-  it("migrates a v2 DB to current (user_version=6)", () => {
+  it("migrates a v2 DB to current (user_version=7)", () => {
     seedV2(path.join(tmp, "gnosys.db"));
     const db = new GnosysDB(tmp);
     db.close();

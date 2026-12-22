@@ -18,8 +18,8 @@ describe("v13 sync DB schema", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("migrates to schema version 6 with sync tables", () => {
-    expect(db.getSchemaVersion()).toBe(6);
+  it("migrates to schema version 7 with sync tables", () => {
+    expect(db.getSchemaVersion()).toBe(7);
     db.recordStagingLedgerEntry({
       stagingKey: "machine-a/1700000000-01ULID.json",
       machineId: "machine-a",

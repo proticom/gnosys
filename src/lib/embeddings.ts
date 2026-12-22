@@ -14,7 +14,7 @@ import { EmbeddingUnavailableError, embeddingFailureMessage } from "./embeddingH
 
 import { z } from "zod";
 import { loadConfig } from "./config.js";
-import { EMBEDDING_MODELS, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingVisibility, type EmbeddingModelId } from "./embeddingModels.js";
+import { EMBEDDING_MODELS, embeddingMatchSql, MINILM_MODEL, type EmbeddingCoverage, type EmbeddingVisibility, type EmbeddingModelId } from "./embeddingModels.js";
 
 type Pipeline = {
   (texts: string[], options: { pooling: "cls" | "mean"; normalize: boolean }): Promise<{ tolist(): unknown }>;
@@ -29,6 +29,7 @@ type Pipeline = {
 export class GnosysEmbeddings {
   private db: any = null;
   private modelColumn = "model_id";
+  private dtypeColumn = "dtype";
   private searchIndexPath: string | null = null;
   private modelId: EmbeddingModelId | undefined;
   private initialization: Promise<Pipeline> | null = null;
@@ -93,7 +94,7 @@ export class GnosysEmbeddings {
   }
 
   openDb(): any {
-    if (this.db && this.modelColumn === "model_id") return this.db;
+    if (this.db && this.modelColumn === "model_id" && this.dtypeColumn === "dtype") return this.db;
     if (!Database) return null;
 
     if (!this.db) {
@@ -109,13 +110,15 @@ export class GnosysEmbeddings {
           embedding BLOB NOT NULL,
           content_hash TEXT NOT NULL,
           updated_at TEXT NOT NULL,
-          model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}'
+          model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}',
+          dtype TEXT
         );
       `);
     }
 
     const columns = prepare(this.db, "PRAGMA table_info(embeddings)").all() as Array<{ name: string }>;
     this.modelColumn = columns.some((column) => column.name === "model_id") ? "model_id" : `'${MINILM_MODEL}'`;
+    this.dtypeColumn = columns.some((column) => column.name === "dtype") ? "dtype" : "NULL";
     return this.db;
   }
 
@@ -174,11 +177,16 @@ export class GnosysEmbeddings {
       db.exec(`ALTER TABLE embeddings ADD COLUMN model_id TEXT NOT NULL DEFAULT '${MINILM_MODEL}'`);
       this.modelColumn = "model_id";
     }
+    if (this.dtypeColumn !== "dtype") {
+      db.exec("ALTER TABLE embeddings ADD COLUMN dtype TEXT");
+      this.dtypeColumn = "dtype";
+    }
     enableWAL(db);
     const buffer = Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength);
+    const modelId = this.modelId ?? MINILM_MODEL;
     prepare(db, 
-      "INSERT OR REPLACE INTO embeddings (file_path, embedding, content_hash, updated_at, model_id) VALUES (?, ?, ?, ?, ?)"
-    ).run(filePath, buffer, contentHash, new Date().toISOString(), this.modelId ?? MINILM_MODEL);
+      "INSERT OR REPLACE INTO embeddings (file_path, embedding, content_hash, updated_at, model_id, dtype) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(filePath, buffer, contentHash, new Date().toISOString(), modelId, EMBEDDING_MODELS[modelId].dtype);
   }
 
   getEmbedding(filePath: string): Float32Array | null {
@@ -193,6 +201,8 @@ export class GnosysEmbeddings {
   getEmbeddingCoverage(modelId: EmbeddingModelId, visibility: EmbeddingVisibility): EmbeddingCoverage {
     const db = this.openDb();
     const modelColumn = this.modelColumn === "model_id" ? "e.model_id" : this.modelColumn;
+    const dtypeColumn = this.dtypeColumn === "dtype" ? "e.dtype" : this.dtypeColumn;
+    const match = embeddingMatchSql(modelId, modelColumn, dtypeColumn);
     if (visibility.kind === "index") {
       if (this.searchIndexPath !== visibility.path) {
         if (this.searchIndexPath) db.exec("DETACH DATABASE search_index");
@@ -200,29 +210,29 @@ export class GnosysEmbeddings {
         this.searchIndexPath = visibility.path;
       }
       return prepare(db, `
-        SELECT COUNT(*) FILTER (WHERE ${modelColumn} = ?) AS matched,
-          COUNT(*) FILTER (WHERE ${modelColumn} <> ?) AS mismatched
+        SELECT COALESCE(SUM(${match.clause}), 0) AS matched,
+          COUNT(*) - COALESCE(SUM(${match.clause}), 0) AS mismatched
         FROM search_index.search_metadata m JOIN embeddings e ON e.file_path = m.relative_path
         ${visibility.activeOnly ? "WHERE COALESCE(m.status, 'active') = 'active' AND m.tier = 'active' AND NULLIF(m.superseded_by, '') IS NULL" : ""}
-      `).get(modelId, modelId) as EmbeddingCoverage;
+      `).get(...match.params, ...match.params) as EmbeddingCoverage;
     }
     return prepare(db, `
-      SELECT COUNT(*) FILTER (WHERE ${modelColumn} = ?) AS matched,
-        COUNT(*) FILTER (WHERE ${modelColumn} <> ?) AS mismatched
+      SELECT COALESCE(SUM(${match.clause}), 0) AS matched,
+        COUNT(*) - COALESCE(SUM(${match.clause}), 0) AS mismatched
       FROM json_each(?) p JOIN embeddings e ON e.file_path = p.value
-    `).get(modelId, modelId, visibility.json) as EmbeddingCoverage;
+    `).get(...match.params, ...match.params, visibility.json) as EmbeddingCoverage;
   }
 
   getAllEmbeddings(modelId?: EmbeddingModelId): { filePath: string; embedding: Float32Array; contentHash: string }[] {
     const db = this.openDb();
-    const rows = prepare(db, `SELECT file_path, embedding, content_hash, ${this.modelColumn} AS model_id FROM embeddings`).all() as {
+    const match = modelId ? embeddingMatchSql(modelId, this.modelColumn, this.dtypeColumn) : null;
+    const rows = prepare(db, `SELECT file_path, embedding, content_hash FROM embeddings ${match ? `WHERE ${match.clause}` : ""}`).all(...(match?.params ?? [])) as {
       file_path: string;
       embedding: Buffer;
       content_hash: string;
-      model_id: string;
     }[];
 
-    return rows.filter((row) => !modelId || row.model_id === modelId).map((r) => ({
+    return rows.map((r) => ({
       filePath: r.file_path,
       embedding: new Float32Array(r.embedding.buffer, r.embedding.byteOffset, r.embedding.byteLength / 4),
       contentHash: r.content_hash,

@@ -182,10 +182,12 @@ export async function migrate(
       embDb.exec("PRAGMA busy_timeout = 5000");
       const columns = prepare(embDb, "PRAGMA table_info(embeddings)").all() as Array<{ name: string }>;
       const modelColumn = columns.some((column) => column.name === "model_id") ? "model_id" : `'${MINILM_MODEL}' AS model_id`;
-      const rows = prepare(embDb, `SELECT file_path, embedding, ${modelColumn} FROM embeddings`).all() as Array<{
+      const dtypeColumn = columns.some((column) => column.name === "dtype") ? "dtype" : "NULL AS dtype";
+      const rows = prepare(embDb, `SELECT file_path, embedding, ${modelColumn}, ${dtypeColumn} FROM embeddings`).all() as Array<{
         file_path: string;
         embedding: Buffer;
         model_id: string;
+        dtype: string | null;
       }>;
 
       let embCount = 0;
@@ -194,7 +196,7 @@ export async function migrate(
         if (!modelId.success) continue;
         const matchingMemory = memories.find((m) => m.relativePath === row.file_path);
         if (matchingMemory) {
-          db.replaceEmbeddingChunks(matchingMemory.frontmatter.id, modelId.data, [row.embedding]);
+          db.replaceEmbeddingChunks(matchingMemory.frontmatter.id, modelId.data, [row.embedding], "copy", row.dtype);
           embCount++;
         }
       }

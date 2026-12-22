@@ -31,7 +31,7 @@ describe("history-visible search", () => {
       supersedes: "old", modified: "2026-10-06", embedding: Buffer.from(new Float32Array([0.8, 0.2]).buffer),
     }));
     env.db.insertMemory(makeMemory({ id: "archive", title: "routing archive", tier: "archive", status: "archived", embedding: Buffer.from(new Float32Array([0.5, 0.5]).buffer) }));
-    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding], "inference");
   });
   afterEach(async () => cleanupTestEnv(env));
 
@@ -60,7 +60,7 @@ describe("history-visible search", () => {
     for (let index = 0; index < 30; index++) {
       env.db.insertMemory(makeMemory({ id: `historical-${index}`, title: "routing routing routing", relevance: "routing", status: "superseded", embedding: Buffer.from(new Float32Array([1, 0]).buffer) }));
     }
-    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding], "inference");
     const search = new GnosysDbSearch(env.db);
     for (const mode of ["keyword", "semantic", "hybrid"] as const) {
       expect((await search.hybridSearch("routing", 1, mode, async () => new Float32Array([1, 0]), true)).map((row) => row.memoryId)).toEqual(["new"]);
