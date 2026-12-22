@@ -16,6 +16,13 @@ export type EmbeddingVisibility =
 
 export type EmbeddingCoverage = { matched: number; mismatched: number };
 
+export function embeddingMatchSql(modelId: EmbeddingModelId, modelColumn = "model_id", dtypeColumn = "dtype"): { clause: string; params: [string, string, number] } {
+  return {
+    clause: `(${modelColumn} = ? AND (COALESCE(${dtypeColumn} = ?, 0) OR (${dtypeColumn} IS NULL AND ?)))`,
+    params: [modelId, EMBEDDING_MODELS[modelId].dtype, Number(modelId === MINILM_MODEL)],
+  };
+}
+
 export function embeddingMismatchMessage(modelId: EmbeddingModelId, count: number): string {
   return `${count} memories still need re-embedding for ${modelId}. Using keyword search. Run gnosys re-embed.`;
 }

@@ -66,7 +66,7 @@ it.each(["hybrid", "semantic"] as const)("returns keyword results for %s after a
     return runtime.pipeline;
   });
   env.db.insertMemory(makeMemory({ id: "load-fallback", title: "Zebra database", content: "Zebra" }));
-  env.db.replaceEmbeddingChunks("load-fallback", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array(384).buffer)]);
+  env.db.replaceEmbeddingChunks("load-fallback", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array(384).buffer)], "inference");
   const embeddings = new GnosysEmbeddings(env.tmpDir);
   const search = new GnosysSearch(env.tmpDir);
   try {

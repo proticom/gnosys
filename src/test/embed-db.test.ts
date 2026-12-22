@@ -79,7 +79,7 @@ describe("backfillCentralDbEmbeddings", () => {
       expect(raw.prepare("SELECT COUNT(*) AS count FROM memories WHERE embedding IS NOT NULL").get()).toEqual({ count: modelId === MINILM_MODEL ? 5 : 0 });
     } finally { raw.close(); }
     expect(env.db.getEmbeddingCoverage(modelId)).toEqual({ matched: 5, mismatched: 0 });
-    expect(env.db.getMemoryEmbeddingChunks("emb-1")).toEqual({ modelId, vectors: [Buffer.from(new Float32Array([36, 1, 0, 0]).buffer)] });
+    expect(env.db.getMemoryEmbeddingChunks("emb-1")).toEqual({ dtype: "fp32", modelId, vectors: [Buffer.from(new Float32Array([36, 1, 0, 0]).buffer)] });
     expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "pending" })).toEqual({ embedded: 0, total: 0 });
     expect(await backfillCentralDbEmbeddings(env.db, embedder, { mode: "missing" })).toEqual({ embedded: 0, total: 0 });
   });

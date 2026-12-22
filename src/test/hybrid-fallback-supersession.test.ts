@@ -47,7 +47,7 @@ describe("hybrid health and supersession together", () => {
 
   it("shows status and score/via together when hybrid embeddings work", async () => {
     for (const [id, vector] of Object.entries({ old: [1, 0], new: [0.8, 0.2], archive: [0.5, 0.5] })) {
-      env.db.replaceEmbeddingChunks(id, DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array(vector).buffer)]);
+      env.db.replaceEmbeddingChunks(id, DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array(vector).buffer)], "inference");
     }
     const outcome = await search.searchWithStatus("routing", 10, "hybrid");
     expect(outcome.kind).toBe("requested");

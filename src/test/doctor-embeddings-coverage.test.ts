@@ -48,7 +48,7 @@ describe("gnosys doctor reports embedding coverage from the central DB", () => {
     db.insertMemory(makeMemory({ id: "emb-1", embedding: vector() }));
     db.insertMemory(makeMemory({ id: "emb-2", embedding: vector(), tier: "archive" }));
     db.insertMemory(makeMemory({ id: "emb-3" }));
-    db.replaceEmbeddingChunks("emb-1", DEFAULT_EMBEDDING_MODEL, [vector()]);
+    db.replaceEmbeddingChunks("emb-1", DEFAULT_EMBEDDING_MODEL, [vector()], "inference");
 
     const lines = await runDoctor();
 
@@ -65,8 +65,8 @@ describe("gnosys doctor reports embedding coverage from the central DB", () => {
     writeFileSync(join(home, "gnosys.json"), JSON.stringify({ embeddings: { model: MINILM_MODEL } }));
     db.insertMemory(makeMemory({ id: "full-1", embedding: vector() }));
     db.insertMemory(makeMemory({ id: "full-2", embedding: vector() }));
-    db.replaceEmbeddingChunks("full-1", MINILM_MODEL, [vector()]);
-    db.replaceEmbeddingChunks("full-2", MINILM_MODEL, [vector()]);
+    db.replaceEmbeddingChunks("full-1", MINILM_MODEL, [vector()], "inference");
+    db.replaceEmbeddingChunks("full-2", MINILM_MODEL, [vector()], "inference");
 
     const lines = await runDoctor();
 

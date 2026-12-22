@@ -16,7 +16,7 @@ describe("hybrid archive fallback respects project visibility", () => {
     env.db.insertMemory(makeMemory({ id: "p1-archived", ...archived, scope: "project", project_id: "p1" }));
     env.db.insertMemory(makeMemory({ id: "p2-archived", ...archived, scope: "project", project_id: "p2" }));
     env.db.insertMemory(makeMemory({ id: "user-archived", ...archived, scope: "user", project_id: null }));
-    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding], "inference");
     const search = new GnosysDbSearch(env.db);
     const embed = async () => new Float32Array([1, 0]);
     const archiveIds = async (visibility?: { projectId: string }) =>

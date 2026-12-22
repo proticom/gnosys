@@ -95,7 +95,7 @@ beforeAll(async () => {
   for (const id of ["deci-write-old", "deci-update-old", "deci-update-new", "fan-a", "fan-b", "fan-next", "completed-old", "completed-next"]) {
     db.insertMemory(makeMemory({ id, title: id, project_id: projectId, modified: "2022-01-02T12:00:00.000Z" }));
   }
-  for (const memory of db.getAllEmbeddings()) db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
+  for (const memory of db.getAllEmbeddings()) db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding], "inference");
   db.close();
 
   const bootstrap = join(base, "server.mjs");

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { readFileSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { GnosysEmbeddings } from "../lib/embeddings.js";
-import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL } from "../lib/embeddingModels.js";
+import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL, type EmbeddingVisibility } from "../lib/embeddingModels.js";
 import { GnosysHybridSearch } from "../lib/hybridSearch.js";
 import { GnosysSearch } from "../lib/search.js";
 import { GnosysResolver } from "../lib/resolver.js";
@@ -96,11 +96,52 @@ it("reads a legacy database without changing its bytes and migrates it on the ne
   expect(legacy.getAllEmbeddings(DEFAULT_EMBEDDING_MODEL).map((row) => row.filePath)).toEqual(["decisions/converted.md"]);
   const updated = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    expect(updated.prepare("SELECT file_path, model_id FROM embeddings ORDER BY file_path").all()).toEqual([
-      { file_path: "decisions/converted.md", model_id: DEFAULT_EMBEDDING_MODEL },
-      { file_path: "decisions/old.md", model_id: MINILM_MODEL },
+    expect(updated.prepare("SELECT file_path, model_id, dtype FROM embeddings ORDER BY file_path").all()).toEqual([
+      { file_path: "decisions/converted.md", model_id: DEFAULT_EMBEDDING_MODEL, dtype: "fp32" },
+      { file_path: "decisions/old.md", model_id: MINILM_MODEL, dtype: null },
     ]);
   } finally { updated.close(); }
+});
+
+it.each([null, "q8", "fp32"])("keeps legacy coverage and migration faithful to dtype %s", async (dtype) => {
+  embeddings.close(); legacy.close();
+  const fixture = new DatabaseSync(join(env.tmpDir, ".config", "embeddings.db"));
+  fixture.prepare("UPDATE embeddings SET dtype = ? WHERE file_path = 'decisions/converted.md'").run(dtype);
+  fixture.exec("UPDATE embeddings SET dtype = NULL WHERE model_id = 'Xenova/all-MiniLM-L6-v2'");
+  fixture.close();
+  for (const visibility of [search.getEmbeddingVisibility(true), { kind: "paths", json: JSON.stringify(["decisions/converted.md", "decisions/old.md"]) }] satisfies EmbeddingVisibility[]) {
+    expect(embeddings.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL, visibility)).toEqual(dtype === "fp32" ? { matched: 1, mismatched: 1 } : { matched: 0, mismatched: 2 });
+    expect(legacy.getEmbeddingCoverage(MINILM_MODEL, visibility)).toEqual({ matched: 1, mismatched: 1 });
+  }
+  expect(embeddings.getAllEmbeddings(DEFAULT_EMBEDDING_MODEL).map((row) => row.filePath)).toEqual(dtype === "fp32" ? ["decisions/converted.md"] : []);
+  const { migrate } = await import("../lib/migrate.js");
+  expect((await migrate(env.tmpDir)).memoriesMigrated).toBe(3);
+  expect(env.db.getMemoryEmbeddingChunks("converted")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, dtype, vectors: [Buffer.from(new Float32Array([1, 0]).buffer)] });
+  expect(env.db.getMemoryEmbeddingChunks("old")).toEqual({ modelId: MINILM_MODEL, dtype: null, vectors: [Buffer.from(new Float32Array([0, 1]).buffer)] });
+  expect(env.db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL)).toEqual(dtype === "fp32" ? { matched: 1, mismatched: 1 } : { matched: 0, mismatched: 2 });
+});
+
+it("reads pre-dtype Granite as stale without changing bytes, then tags only new inference", async () => {
+  embeddings.close(); legacy.close();
+  const dbPath = join(env.tmpDir, ".config", "embeddings.db");
+  const fixture = new DatabaseSync(dbPath);
+  fixture.exec("ALTER TABLE embeddings DROP COLUMN dtype");
+  fixture.close();
+  const before = readFileSync(dbPath);
+  expect(embeddings.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL, search.getEmbeddingVisibility(true))).toEqual({ matched: 0, mismatched: 2 });
+  const hybrid = new GnosysHybridSearch(search, embeddings, resolver, env.tmpDir);
+  const result = await hybrid.searchWithStatus("Authentication", 10, "semantic");
+  expect(result.kind).toBe("keyword-fallback");
+  if (result.kind !== "keyword-fallback") throw new Error("Expected keyword fallback");
+  expect(result.note).toBe(`2 memories still need re-embedding for ${DEFAULT_EMBEDDING_MODEL}. Using keyword search. Run gnosys re-embed.`);
+  expect(result.results.map((hit) => hit.memoryId).sort()).toEqual(["converted", "missing", "old"]);
+  embeddings.close();
+  expect(readFileSync(dbPath)).toEqual(before);
+  const { migrate } = await import("../lib/migrate.js");
+  await migrate(env.tmpDir);
+  expect(env.db.getMemoryEmbeddingChunks("converted")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, dtype: null, vectors: [Buffer.from(new Float32Array([1, 0]).buffer)] });
+  embeddings.storeEmbedding("decisions/missing.md", new Float32Array([1, 0]), "missing");
+  expect(embeddings.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL, search.getEmbeddingVisibility(true))).toEqual({ matched: 1, mismatched: 2 });
 });
 
 it("migrates known embedding models after an unknown model row", async () => {
@@ -116,8 +157,8 @@ it("migrates known embedding models after an unknown model row", async () => {
   expect(env.db.getMemoryEmbeddingChunks("converted")).toBeNull();
   expect(env.db.getEmbedding("missing")).toBeNull();
   expect(env.db.getEmbedding("old")).toEqual(Buffer.from(new Float32Array([0, 1]).buffer));
-  expect(env.db.getMemoryEmbeddingChunks("old")).toEqual({ modelId: MINILM_MODEL, vectors: [Buffer.from(new Float32Array([0, 1]).buffer)] });
-  expect(env.db.getMemoryEmbeddingChunks("missing")).toEqual({ modelId: DEFAULT_EMBEDDING_MODEL, vectors: [Buffer.from(new Float32Array([1, 0]).buffer)] });
+  expect(env.db.getMemoryEmbeddingChunks("old")).toEqual({ dtype: "fp32", modelId: MINILM_MODEL, vectors: [Buffer.from(new Float32Array([0, 1]).buffer)] });
+  expect(env.db.getMemoryEmbeddingChunks("missing")).toEqual({ dtype: "fp32", modelId: DEFAULT_EMBEDDING_MODEL, vectors: [Buffer.from(new Float32Array([1, 0]).buffer)] });
 });
 
 it.each(["archived", "superseded"] as const)("excludes %s legacy mismatches only with activeOnly", async (status) => {

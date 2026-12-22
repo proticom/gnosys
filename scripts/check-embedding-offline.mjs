@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { GnosysDB } from "../dist/lib/db.js";
 import { GnosysEmbeddings } from "../dist/lib/embeddings.js";
-import { DEFAULT_EMBEDDING_MODEL } from "../dist/lib/embeddingModels.js";
+import { DEFAULT_EMBEDDING_MODEL, embeddingMismatchMessage } from "../dist/lib/embeddingModels.js";
 import { EMBEDDING_FALLBACK_NOTE, EmbeddingUnavailableError } from "../dist/lib/embeddingHealth.js";
 import { env as runtimeEnv } from "@huggingface/transformers";
 
@@ -51,16 +51,20 @@ try {
     reinforcement_count: 0, content_hash: "offline", status: "active", tier: "active", supersedes: null, superseded_by: null,
     last_reinforced: null, source_path: null, project_id: null, scope: "global",
   });
-  db.replaceEmbeddingChunks("offline-memory", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array(384).buffer)]);
-  for (const command of ["hybrid-search", "semantic-search"]) {
-    const result = spawnSync(process.execPath, ["--import", preload, path.join(repo, "dist/cli.js"), command, "Zebra", "--json"], {
-      cwd: fixture, env: childEnv, encoding: "utf8", timeout: 10000,
-    });
-    assert.equal(result.status, 0, result.stderr || result.error?.message);
-    const output = JSON.parse(result.stdout);
-    assert.equal(output.mode, "keyword");
-    assert.equal(output.note, EMBEDDING_FALLBACK_NOTE);
-    assert.deepEqual(output.results.map(item => item.relativePath), ["offline-memory"]);
+  for (const source of ["copy", "inference"]) {
+    db.replaceEmbeddingChunks("offline-memory", DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array(384).buffer)], source);
+    assert.equal(db.getMemoryEmbeddingChunks("offline-memory").dtype, source === "copy" ? null : "fp32");
+    assert.deepEqual(db.getMemoriesForEmbedding({ kind: "pending", modelId: DEFAULT_EMBEDDING_MODEL }).map(row => row.id), source === "copy" ? ["offline-memory"] : []);
+    for (const command of ["hybrid-search", "semantic-search"]) {
+      const result = spawnSync(process.execPath, ["--import", preload, path.join(repo, "dist/cli.js"), command, "Zebra", "--json"], {
+        cwd: fixture, env: childEnv, encoding: "utf8", timeout: 10000,
+      });
+      assert.equal(result.status, 0, result.stderr || result.error?.message);
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.mode, "keyword");
+      assert.equal(output.note, source === "copy" ? embeddingMismatchMessage(DEFAULT_EMBEDDING_MODEL, 1) : EMBEDDING_FALLBACK_NOTE);
+      assert.deepEqual(output.results.map(item => item.relativePath), ["offline-memory"]);
+    }
   }
   const transport = new StdioClientTransport({
     command: process.execPath, args: ["--import", preload, path.join(repo, "dist/index.js")], cwd: fixture, env: childEnv, stderr: "pipe",
@@ -89,7 +93,7 @@ try {
     assert.equal(readFileSync(path.join(modelDir, "onnx", name), "utf8"), "unused q8 fixture");
   }
   assert.deepEqual({ ...db.getEmbeddingCoverage(DEFAULT_EMBEDDING_MODEL) }, { matched: 1, mismatched: 0 });
-  process.stdout.write("Offline embedding checks passed: real partial cache, CLI, MCP, listeners, and unrelated rejection.\n");
+  process.stdout.write("Offline embedding checks passed: dtype identity, real partial cache, CLI, MCP, listeners, and unrelated rejection.\n");
 } finally {
   db?.close();
   rmSync(fixture, { recursive: true, force: true });
