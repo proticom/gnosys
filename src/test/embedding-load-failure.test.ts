@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
+import type { Domain } from "node:domain";
 import { resolve, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { GnosysEmbeddings } from "../lib/embeddings.js";
@@ -19,14 +20,44 @@ const runtime = vi.hoisted(() => {
 });
 vi.mock("@huggingface/transformers", () => ({ env: {}, pipeline: runtime.load }));
 
+const domains = vi.hoisted((): Domain[] => []);
+vi.mock("node:domain", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:domain")>();
+  return {
+    ...original,
+    create: () => {
+      const domain = original.create();
+      domains.push(domain);
+      return domain;
+    },
+  };
+});
+
 let env: TestEnv;
 beforeEach(async () => {
+  domains.length = 0;
   env = await createTestEnv("embedding-load-failure");
   vi.stubEnv("GNOSYS_CACHE_DIR", join(env.tmpDir, "cache"));
   runtime.load.mockReset().mockResolvedValue(runtime.pipeline);
   runtime.pipeline.dispose.mockClear();
 });
 afterEach(async () => { vi.unstubAllEnvs(); await cleanupTestEnv(env); });
+
+it("lets domain errors escape after a successful embedding load", async () => {
+  const escaped: unknown[] = [];
+  const uncaught = (error: Error) => { escaped.push(error); };
+  process.on("uncaughtException", uncaught);
+  try {
+    await new GnosysEmbeddings(env.tmpDir).init();
+    expect(domains).toHaveLength(1);
+    expect(Reflect.get(process, "domain")).toBe(undefined);
+    const error = new Error("unrelated error after embedding load");
+    try { domains[0].emit("error", error); }
+    catch (caught) { escaped.push(caught); }
+    expect(escaped).toEqual([error]);
+  } finally { process.off("uncaughtException", uncaught); }
+  expect(process.listeners("uncaughtException")).not.toContain(uncaught);
+});
 
 it.each(["resolves", "rejects", "stays pending"])("contains detached fetch rejection when pipeline %s", async (ending) => {
   const listeners = process.listeners("unhandledRejection");
