@@ -11,6 +11,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -73,7 +74,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe("GnosysDB.deleteMemory boundary", () => {
@@ -192,6 +193,14 @@ describe("agent surfaces refuse even with the override set", () => {
       });
     } finally {
       server.kill("SIGTERM");
+      if (server.exitCode === null && server.signalCode === null) {
+        const timeout = setTimeout(() => server.kill("SIGKILL"), 5_000);
+        try {
+          await once(server, "exit");
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
     }
     expect(memoryIds()).toEqual(["pref-agent-target"]);
   }, 60_000);
