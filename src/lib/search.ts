@@ -1,11 +1,7 @@
+import type { EmbeddingVisibility } from "./embeddingModels.js";
 import { prepare } from "./sqliteStatement.js";
 import { transaction } from "./sqliteTransaction.js";
-/**
- * Gnosys Search — SQLite FTS5 keyword index for fast text search.
- * FTS5-based search and discovery across all Gnosys stores.
- */
 
-// Dynamic import keeps database features unavailable on unsupported Node versions.
 let Database: typeof import("node:sqlite").DatabaseSync | null = null;
 try {
   Database = (await import("node:sqlite")).DatabaseSync;
@@ -35,6 +31,7 @@ export interface DiscoverResult extends Partial<SearchMemoryMetadata> {
 
 export class GnosysSearch {
   private db: any = null;
+  private dbPath: string | null = null;
 
   constructor(storePath: string) {
     if (!Database) {
@@ -54,8 +51,8 @@ export class GnosysSearch {
       this.db.exec(
         "CREATE TABLE IF NOT EXISTS _write_test (v INTEGER); INSERT INTO _write_test VALUES (1); DELETE FROM _write_test; DROP TABLE _write_test;"
       );
+      this.dbPath = path.resolve(dbPath);
     } catch {
-      // Fallback to in-memory (works everywhere, rebuilt on each start)
       try { this.db?.close(); } catch { /* ignore */ }
       this.db = new Database(":memory:");
       this.initSchema();
@@ -191,6 +188,16 @@ export class GnosysSearch {
     });
 
     return memories.length;
+  }
+
+  getEmbeddingVisibility(activeOnly: boolean): EmbeddingVisibility {
+    if (this.dbPath) return { kind: "index", path: this.dbPath, activeOnly };
+    if (!this.db) return { kind: "paths", json: "[]" };
+    const row = prepare(this.db, `
+      SELECT json_group_array(relative_path) AS paths FROM search_metadata
+      ${activeOnly ? "WHERE COALESCE(status, 'active') = 'active' AND tier = 'active' AND NULLIF(superseded_by, '') IS NULL" : ""}
+    `).get() as { paths: string };
+    return { kind: "paths", json: row.paths };
   }
 
   getMemoryPath(id: string): string | null {

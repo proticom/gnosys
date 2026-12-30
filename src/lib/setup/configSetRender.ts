@@ -1,22 +1,7 @@
-/**
- * Render helpers for `gnosys config set` (Screen 13).
- *
- * Provides:
- *   - Schema/key validation against a known set of config keys
- *   - Levenshtein-based "did you mean?" suggestion on typo
- *   - Helpers to label the active store as `(project)` or `(global)`
- *
- * Output rendering is deferred to the cli.ts action so we don't drag the
- * full config schema into this module — but the validator and the
- * suggestion logic are pure and snapshot-testable.
- */
 import path from "path";
 
-/**
- * Known top-level keys accepted by `gnosys config set`. Mirrors the switch
- * cases in cli.ts; keep these in sync when a new branch is added.
- */
 export const KNOWN_CONFIG_KEYS: readonly string[] = [
+  "embedding-model",
   "provider",
   "model",
   "task",

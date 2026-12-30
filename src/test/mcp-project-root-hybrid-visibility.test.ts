@@ -102,8 +102,8 @@ beforeAll(async () => {
     `import { DEFAULT_CONFIG } from ${dist("lib/config.js")};`,
     `const vector = ${EMBED_STUB};`,
     "GnosysEmbeddings.prototype.embed = async (text) => vector(text);",
-    "GnosysEmbeddings.prototype.embedBatch = async (texts) => texts.map(vector);",
-    // The answer echoes the prompt, so the test sees exactly which memories reached the LLM.
+    "GnosysEmbeddings.prototype.embedChunks = async (texts) => texts.map(text => [vector(text)]);",
+
     `Object.getPrototypeOf(createProvider("ollama", "stub", DEFAULT_CONFIG)).generate = async (_question, options) => options.system;`,
     `const { startMcpServer } = await import(${dist("index.js")});`,
     "await startMcpServer();",

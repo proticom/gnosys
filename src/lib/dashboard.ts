@@ -12,6 +12,7 @@ import {
 } from "./config.js";
 import { isProviderAvailable } from "./llm.js";
 import type { GnosysDB } from "./db.js";
+import type { EmbeddingCoverage, EmbeddingModelId } from "./embeddingModels.js";
 import { readMachineConfig } from "./machineConfig.js";
 import { effectiveProjectPath } from "./projectPaths.js";
 import fs from "fs/promises";
@@ -43,11 +44,12 @@ export interface DashboardData {
     neverReinforced: number;
     totalReinforcements: number;
   } | null;
-  /** Coverage of memories.embedding in the central DB, all rows (what reindex backfills). */
-  embeddings: {
+  embeddings: (EmbeddingCoverage & {
+    model: EmbeddingModelId;
     embedded: number;
     total: number;
-  } | null;
+    missing: number;
+  }) | null;
   graph: {
     nodes: number;
     edges: number;
@@ -212,11 +214,12 @@ export async function collectDashboardData(
     }
   }
 
-  // Same counts as doctor and Dream embedding-health.
   let embeddings: DashboardData["embeddings"] = null;
   if (gnosysDb?.isAvailable() && gnosysDb?.isMigrated()) {
-    const embedded = gnosysDb.getEmbeddingCount();
-    embeddings = { embedded, total: embedded + gnosysDb.countMemoriesMissingEmbedding() };
+    const model = config.embeddings.model;
+    const coverage = gnosysDb.getEmbeddingCoverage(model);
+    const total = gnosysDb.getMemoryCount().total;
+    embeddings = { model, ...coverage, embedded: coverage.matched, total, missing: total - coverage.matched - coverage.mismatched };
   }
 
   // Graph stats
@@ -430,18 +433,24 @@ export function formatDashboard(data: DashboardData): string {
     lines.push(row(`  Total reinforcements: ${m.totalReinforcements}`));
   }
 
-  // Embeddings
   lines.push(BOX_DIV);
   lines.push(header("EMBEDDINGS"));
   lines.push(BOX_DIV);
   if (data.embeddings) {
-    const { embedded, total } = data.embeddings;
-    const missing = total - embedded;
-    // Floor so 3061 of 3062 reads 99.9%, never a misleading 100.0%.
+    const { model, matched, mismatched, embedded, total, missing } = data.embeddings;
     const pct = total === 0 ? 100 : Math.floor((embedded / total) * 1000) / 10;
     lines.push(row(`  ${embedded} of ${total} memories embedded (${pct.toFixed(1)}%)`));
-    if (missing > 0) {
-      lines.push(row(`  ⚠ ${missing} missing. Run gnosys reindex to backfill.`));
+    const [owner, name] = model.split("/");
+    lines.push(row(`  Model: ${owner}/`));
+    lines.push(row(`    ${name}`));
+    lines.push(row(`  Matched: ${matched}`));
+    lines.push(row(`  Mismatched: ${mismatched}`));
+    lines.push(row(`  Missing: ${missing}`));
+    if (mismatched > 0) {
+      lines.push(row("  ⚠ Search is keyword-only until re-embedded."));
+      lines.push(row("  Run gnosys re-embed."));
+    } else if (missing > 0) {
+      lines.push(row(`  ⚠ ${missing} missing. Run gnosys re-embed to backfill.`));
     }
   } else {
     lines.push(row("  Central DB not available"));

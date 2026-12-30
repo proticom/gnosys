@@ -32,6 +32,7 @@ beforeEach(async () => {
   env.db.insertProject(makeProject({ id: "project-a" }));
   env.db.insertProject(makeProject({ id: "project-b" }));
   const embeddings = new GnosysEmbeddings(storePath);
+  await embeddings.getModelId();
   for (const id of ["A", "B"]) {
     const title = `Cache retention policy ${id}`;
     env.db.insertMemory(makeMemory({ id, title, category: "decisions", content: `Retention constraint ${id}`, project_id: "project-a" }));

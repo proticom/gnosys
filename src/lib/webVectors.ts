@@ -282,7 +282,7 @@ async function embedLocal(
   texts: string[],
   options: BuildVectorsOptions,
 ): Promise<number[][]> {
-  const embeddings = new GnosysEmbeddings(options.storePath ?? path.resolve(process.cwd(), ".gnosys"));
+  const embeddings = new GnosysEmbeddings(options.storePath ?? path.resolve(process.cwd(), ".gnosys"), "Xenova/all-MiniLM-L6-v2");
   const vectors = await embeddings.embedBatch(texts);
   return vectors.map((vec) => Array.from(vec));
 }

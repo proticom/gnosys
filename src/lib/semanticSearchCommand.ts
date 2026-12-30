@@ -1,4 +1,3 @@
-import { EMBEDDING_FALLBACK_NOTE } from "./embeddingHealth.js";
 import { formatSearchStatus } from "./searchStatus.js";
 import { GnosysSearch } from "./search.js";
 import type { GnosysResolver } from "./resolver.js";
@@ -51,9 +50,8 @@ export async function runSemanticSearchCommand(
           : await hybridSearch.searchWithStatus(query, parseInt(opts.limit, 10), "semantic");
         const results = outcome.results;
         const note = outcome.kind === "keyword-fallback" ? outcome.note : undefined;
-        const resultNote = note ? EMBEDDING_FALLBACK_NOTE : undefined;
         const mode = outcome.kind === "keyword-fallback" ? "keyword" : "semantic";
-        if (note) console.error(note);
+        if (outcome.kind === "keyword-fallback") console.error(outcome.diagnostic ?? outcome.note);
   
         outputResult(
           !!opts.json,
@@ -61,7 +59,7 @@ export async function runSemanticSearchCommand(
             query,
             mode,
             requestedMode: "semantic",
-            note: resultNote,
+            note,
             count: results.length,
             results: results.map((r, index) => ({
               position: index + 1,

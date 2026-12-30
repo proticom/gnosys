@@ -1,11 +1,5 @@
+import { EmbeddingModelIdSchema, MINILM_MODEL } from "./embeddingModels.js";
 import { prepare } from "./sqliteStatement.js";
-/**
- * Gnosys Migrate — Moves data from v1.x (Markdown + archive.db + embeddings.db)
- * into the unified gnosys.db (v2.0).
- *
- * Safe: original .md files and old DBs are untouched.
- * Reversible: delete gnosys.db to revert.
- */
 
 import path from "path";
 import { GnosysDB, fnv1a, type MigrationStats } from "./db.js";
@@ -186,17 +180,21 @@ export async function migrate(
     if (Database) {
       const embDb = new Database(embPath, { readOnly: true });
       embDb.exec("PRAGMA busy_timeout = 5000");
-      const rows = prepare(embDb, "SELECT file_path, embedding FROM embeddings").all() as Array<{
+      const columns = prepare(embDb, "PRAGMA table_info(embeddings)").all() as Array<{ name: string }>;
+      const modelColumn = columns.some((column) => column.name === "model_id") ? "model_id" : `'${MINILM_MODEL}' AS model_id`;
+      const rows = prepare(embDb, `SELECT file_path, embedding, ${modelColumn} FROM embeddings`).all() as Array<{
         file_path: string;
         embedding: Buffer;
+        model_id: string;
       }>;
 
       let embCount = 0;
       for (const row of rows) {
-        // file_path might be "category/file.md" — we need to find the matching memory
+        const modelId = EmbeddingModelIdSchema.safeParse(row.model_id);
+        if (!modelId.success) continue;
         const matchingMemory = memories.find((m) => m.relativePath === row.file_path);
         if (matchingMemory) {
-          db.updateEmbedding(matchingMemory.frontmatter.id, row.embedding);
+          db.replaceEmbeddingChunks(matchingMemory.frontmatter.id, modelId.data, [row.embedding]);
           embCount++;
         }
       }

@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GnosysEmbeddings } from "../lib/embeddings.js";
 import { GnosysHybridSearch } from "../lib/hybridSearch.js";
@@ -46,13 +47,13 @@ describe("hybrid health and supersession together", () => {
 
   it("shows status and score/via together when hybrid embeddings work", async () => {
     for (const [id, vector] of Object.entries({ old: [1, 0], new: [0.8, 0.2], archive: [0.5, 0.5] })) {
-      env.db.updateEmbedding(id, Buffer.from(new Float32Array(vector).buffer));
+      env.db.replaceEmbeddingChunks(id, DEFAULT_EMBEDDING_MODEL, [Buffer.from(new Float32Array(vector).buffer)]);
     }
     const outcome = await search.searchWithStatus("routing", 10, "hybrid");
     expect(outcome.kind).toBe("requested");
     expect(outcome.results.map(hit => hit.memoryId)).toEqual(["new", "old", "archive"]);
     const text = formatMcpSearchResults({
-      query: "routing", results: outcome.results, search: { kind: "hybrid", embeddingCount: search.embeddingCount() },
+      query: "routing", results: outcome.results, search: { kind: "hybrid", embeddingCount: await search.embeddingCount() },
     });
     expect(text).toContain('Found 3 results for "routing" (3 embeddings indexed):');
     expect(text.split("\n").filter(line => line.startsWith("**"))).toEqual([

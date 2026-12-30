@@ -1,4 +1,3 @@
-import { EMBEDDING_FALLBACK_NOTE } from "./embeddingHealth.js";
 import { formatSearchStatus } from "./searchStatus.js";
 import { GnosysSearch } from "./search.js";
 import type { GnosysResolver } from "./resolver.js";
@@ -95,16 +94,15 @@ export async function runHybridSearchCommand(
         const outcome = await hybridSearch.searchWithStatus(query, parseInt(opts.limit, 10), mode, opts.activeOnly);
         const results = outcome.results;
         const note = outcome.kind === "keyword-fallback" ? outcome.note : undefined;
-        const resultNote = note ? EMBEDDING_FALLBACK_NOTE : undefined;
         const effectiveMode = outcome.kind === "keyword-fallback" ? "keyword" : mode;
-        if (note) console.error(note);
+        if (outcome.kind === "keyword-fallback") console.error(outcome.diagnostic ?? outcome.note);
 
         if (results.length === 0) {
-          outputResult(!!opts.json, { query, mode: effectiveMode, requestedMode: mode, note: resultNote, results: [] }, () => {
+          outputResult(!!opts.json, { query, mode: effectiveMode, requestedMode: mode, note, results: [] }, () => {
             console.log(`No results for "${query}". Try gnosys reindex to build embeddings.`);
           });
         } else {
-          outputResult(!!opts.json, { query, mode: effectiveMode, requestedMode: mode, note: resultNote, count: results.length, results: results.map((result, index) => ({ ...result, position: index + 1 })) }, () => {
+          outputResult(!!opts.json, { query, mode: effectiveMode, requestedMode: mode, note, count: results.length, results: results.map((result, index) => ({ ...result, position: index + 1 })) }, () => {
             console.log(`Found ${results.length} results for "${query}" (mode: ${effectiveMode}):\n`);
             for (const r of results) {
               console.log(`  ${r.title} ${formatSearchStatus(r)}`);

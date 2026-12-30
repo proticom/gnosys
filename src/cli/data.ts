@@ -104,14 +104,23 @@ importCmd
 program
   .command("reindex")
   .description(
-    "Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads the all-MiniLM-L6-v2 model (~23 MB, 8-bit quantized) on first run.",
+    "Rebuild semantic embeddings for every memory in the central DB. Run after bulk imports, schema changes, or if hybrid search starts returning poor matches. Downloads Granite-small fp32 (~188 MB) on first use unless embeddings.model selects MiniLM fp32 (~87 MB).",
   )
   .action(async () => {
     const { runReindexCommand } = await import("../lib/reindexCommand.js");
     await runReindexCommand(getResolver);
   });
 
-// ─── gnosys hybrid-search <query> ───────────────────────────────────────
+program
+  .command("re-embed")
+  .description("Resume central-DB embedding for the configured model; completed memories are skipped")
+  .option("--all", "Rebuild every memory, including completed embeddings")
+  .option("--limit <n>", "Maximum memories to embed in this run")
+  .action(async (opts: { all?: boolean; limit?: string }) => {
+    const { runReembedCommand } = await import("../lib/reembedCommand.js");
+    await runReembedCommand(getResolver, opts);
+  });
+
 program
   .command("hybrid-search <query>")
   .description("Search using hybrid keyword + semantic fusion (RRF). Use --federated for cross-scope.")

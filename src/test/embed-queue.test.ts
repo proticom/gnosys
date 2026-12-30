@@ -24,11 +24,14 @@ const { modelRun } = vi.hoisted(() => ({
 
 vi.mock("@huggingface/transformers", () => ({
   env: {},
-  pipeline: async () => modelRun,
+  pipeline: async () => Object.assign(modelRun, { tokenizer: Object.assign(() => [], {
+    encode: (text: string) => Array.from(text, (_, index) => index),
+    decode: () => "chunk",
+  }) }),
 }));
 
 beforeEach(() => {
-  modelRun.mockReset().mockResolvedValue({ tolist: () => [[1, 2, 3, 4]] });
+  modelRun.mockReset().mockResolvedValue({ tolist: () => [[1, 2, 3, 4, ...Array<number>(380).fill(0)]] });
   vi.stubEnv("HF_HOME", process.env.HF_HOME);
   vi.stubEnv("TRANSFORMERS_CACHE", process.env.TRANSFORMERS_CACHE);
 });
@@ -62,8 +65,8 @@ describe("embedQueue", () => {
     vi.stubEnv("GNOSYS_CACHE_DIR", env.tmpDir);
     db.insertMemory(makeMemory({ id: "q-on-1", title: "First", relevance: "alpha", tags: '["one"]', content: "First body" }));
     db.insertMemory(makeMemory({ id: "q-on-2", title: "Second", relevance: "beta", tags: '["two"]', content: "Second body" }));
-    modelRun.mockResolvedValueOnce({ tolist: () => [[1, 2, 3, 4]] })
-      .mockResolvedValueOnce({ tolist: () => [[5, 6, 7, 8]] });
+    modelRun.mockResolvedValueOnce({ tolist: () => [[1, 2, 3, 4, ...Array<number>(380).fill(0)]] })
+      .mockResolvedValueOnce({ tolist: () => [[5, 6, 7, 8, ...Array<number>(380).fill(0)]] });
 
     enableWriteTimeEmbedding(() => db, new GnosysEmbeddings(env.tmpDir));
     expect(isWriteTimeEmbeddingEnabled()).toBe(true);
@@ -72,11 +75,11 @@ describe("embedQueue", () => {
     queueMemoryEmbedding("q-on-2");
     await flushWriteTimeEmbeddings();
 
-    expect(db.getEmbedding("q-on-1")).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4]).buffer));
-    expect(db.getEmbedding("q-on-2")).toEqual(Buffer.from(new Float32Array([5, 6, 7, 8]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-on-1")?.vectors[0]).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-on-2")?.vectors[0]).toEqual(Buffer.from(new Float32Array([5, 6, 7, 8, ...Array<number>(380).fill(0)]).buffer));
     expect(modelRun.mock.calls).toEqual([
-      [["First\nalpha\none\nFirst body"], { pooling: "mean", normalize: true }],
-      [["Second\nbeta\ntwo\nSecond body"], { pooling: "mean", normalize: true }],
+      [["First\nalpha\none\nFirst body"], { pooling: "cls", normalize: true }],
+      [["Second\nbeta\ntwo\nSecond body"], { pooling: "cls", normalize: true }],
     ]);
   });
 
@@ -93,7 +96,7 @@ describe("embedQueue", () => {
       queueMemoryEmbedding("q-fail-1");
       await expect(flushWriteTimeEmbeddings()).resolves.toBeUndefined();
       expect(db.getEmbedding("q-fail-1")).toBeNull();
-      expect(errSpy.mock.calls).toEqual([["Gnosys: write-time embedding failed (Embedding model failed: model unavailable. Run gnosys doctor, then retry gnosys reindex.). New memories will be embedded by the next gnosys_reindex or Dream run instead."]]);
+      expect(errSpy.mock.calls).toEqual([["Gnosys: write-time embedding failed (Embedding model failed: model unavailable. Run gnosys doctor, then retry gnosys re-embed.). New memories will be embedded by the next gnosys_reindex or Dream run instead."]]);
     } finally {
       errSpy.mockRestore();
     }
@@ -112,7 +115,7 @@ describe("embedQueue", () => {
     );
     await flushWriteTimeEmbeddings();
 
-    expect(db.getEmbedding("q-sync-1")).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-sync-1")?.vectors[0]).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
   });
 
   it("disable clears pending work", async () => {
@@ -130,6 +133,6 @@ describe("embedQueue", () => {
     await flushWriteTimeEmbeddings();
 
     expect(db.getEmbedding("q-clear-1")).toBeNull();
-    expect(db.getEmbedding("q-clear-2")).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4]).buffer));
+    expect(db.getMemoryEmbeddingChunks("q-clear-2")?.vectors[0]).toEqual(Buffer.from(new Float32Array([1, 2, 3, 4, ...Array<number>(380).fill(0)]).buffer));
   });
 });

@@ -16,6 +16,12 @@ describe("MCP search output", () => {
     })).toBe('Semantic embeddings unavailable. Keyword-only results. Run `gnosys doctor` for the fix.\n\nFound 1 keyword results for "authentication":\n\n**JWT authentication** (score: 0.5000, via: keyword)\n  Path: auth-001\n  Validate tokens...');
   });
 
+  it.each<"hybrid" | "semantic">(["hybrid", "semantic"])("preserves the model coverage reason for %s", (requested) => {
+    const note = "2 memories still need re-embedding for Xenova/all-MiniLM-L6-v2. Using keyword search. Run gnosys re-embed.";
+    const output = formatMcpSearchResults({ query: "unknown", results: [], search: { kind: "keyword-fallback", requested, note } });
+    expect(output.split("\n\n")[0]).toBe(note);
+  });
+
   it("retains the embedding count for hybrid search without fallback", () => {
     expect(formatMcpSearchResults({
       query: "authentication", results: [keywordHit], search: { kind: "hybrid", embeddingCount: 7 },

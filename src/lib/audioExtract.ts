@@ -136,25 +136,14 @@ async function transcribeWithOpenAI(
   return parseWhisperResponse(data);
 }
 
-// ─── Local Whisper via @huggingface/transformers ─────────────────────────
-
-interface WhisperTimestamp {
-  text: string;
-  timestamp: [number, number | null];
-}
-
 async function transcribeWithLocal(
   filePath: string,
   options?: TranscriptionOptions
 ): Promise<TranscriptResult> {
-  let pipeline: (task: string, model: string) => Promise<unknown>;
+  let pipeline: typeof import("@huggingface/transformers").pipeline;
 
   try {
-    // Dynamic import — @huggingface/transformers is an optional dependency.
-    // Cast to any so TypeScript does not require the module's type declarations
-    // at compile time (the package is optional; CI and clean checkouts may not
-    // have it installed when running `tsc` / `npm run build`).
-    const transformers: any = await import("@huggingface/transformers");
+    const transformers = await import("@huggingface/transformers");
     pipeline = transformers.pipeline;
   } catch {
     throw new Error(
@@ -165,10 +154,7 @@ async function transcribeWithLocal(
   }
 
   const modelName = options?.model || "Xenova/whisper-small";
-  const transcriber = await pipeline("automatic-speech-recognition", modelName) as (
-    input: string,
-    opts: Record<string, unknown>
-  ) => Promise<{ text: string; chunks?: WhisperTimestamp[] }>;
+  const transcriber = await pipeline("automatic-speech-recognition", modelName);
 
   const result = await transcriber(filePath, {
     return_timestamps: true,

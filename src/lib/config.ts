@@ -1,7 +1,4 @@
-/**
- * Gnosys Configuration — Loads and validates gnosys.json config files.
- * Uses Zod for schema validation with sensible defaults.
- */
+import { DEFAULT_EMBEDDING_MODEL, EmbeddingModelIdSchema } from "./embeddingModels.js";
 
 import { z } from "zod";
 import fs from "fs/promises";
@@ -203,10 +200,11 @@ const WebConfigSchema = z.object({
   crawlDelayMs: z.number().min(0).default(200),
 });
 
-// ─── Main Config Schema ─────────────────────────────────────────────────
-
 export const GnosysConfigSchema = z.object({
-  /** LLM configuration */
+  embeddings: z.object({
+    model: EmbeddingModelIdSchema.default(DEFAULT_EMBEDDING_MODEL),
+  }).default({ model: DEFAULT_EMBEDDING_MODEL }),
+
   llm: LLMConfigSchema.default({
     anthropic: { model: "claude-sonnet-4-6" },
     ollama: { model: "llama3.2", baseUrl: "http://localhost:11434" },

@@ -4,6 +4,7 @@ import { DatabaseSync as Database } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GnosysDB } from "../lib/db.js";
 import { GnosysDbSearch } from "../lib/dbSearch.js";
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { cleanupTestEnv, createTestEnv, makeMemory, type TestEnv } from "./_helpers.js";
 
 let env: TestEnv;
@@ -16,6 +17,7 @@ describe("FTS duplicate attacks", () => {
     const memory = makeMemory({ id: "fts-repeat", title: "Cobalt lantern", content: "cobalt lantern evidence", relevance: "cobalt lantern", tier: "archive", status: "archived" });
     for (let attempt = 0; attempt < 3; attempt++) env.db.insertMemory(memory);
     env.db.insertMemory(makeMemory({ id: "semantic-anchor", content: "unrelated active record", embedding: Buffer.from(new Float32Array([1, 0]).buffer) }));
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
     const search = new GnosysDbSearch(env.db);
     const observed = {
       stored: env.db.getAllMemories().map(row => [row.id, row.content]).sort(),
@@ -37,6 +39,7 @@ describe("FTS duplicate attacks", () => {
     const vector = Buffer.from(new Float32Array([1, 0]).buffer);
     env.db.insertMemory(makeMemory({ id: "active-anchor", content: "unrelated active record", embedding: vector }));
     env.db.insertMemory(makeMemory({ id: "archived-cobalt", content: "cobalt evidence", tier: "archive", status: "archived" }));
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
     const search = new GnosysDbSearch(env.db);
     const embed = async () => new Float32Array([1, 0]);
     const fallback = await search.hybridSearch("cobalt", 20, "semantic", embed);
@@ -45,7 +48,7 @@ describe("FTS duplicate attacks", () => {
       { memoryId: "archived-cobalt", sources: ["archive"] },
     ]);
     expect((await search.hybridSearch("cobalt", 20, "semantic", embed, true)).map((hit) => hit.memoryId)).toEqual(["active-anchor"]);
-    env.db.updateEmbedding("archived-cobalt", vector);
+    env.db.replaceEmbeddingChunks("archived-cobalt", DEFAULT_EMBEDDING_MODEL, [vector]);
     expect((await search.hybridSearch("cobalt", 20, "semantic", embed)).map((hit) => hit.memoryId).sort()).toEqual(["active-anchor", "archived-cobalt"]);
   });
 
@@ -100,7 +103,7 @@ describe("FTS duplicate attacks", () => {
         indexRows: [{ id: "legacy-cobalt", hits: 1 }, { id: "legacy-quartz", hits: 1 }],
         cobalt: ["legacy-cobalt"], quartz: ["legacy-quartz"],
         contents: [["legacy-cobalt", "cobalt legacy evidence"], ["legacy-quartz", "quartz untouched evidence"]],
-        version: 5,
+        version: 6,
         marker: { value: "1" },
       });
       env.db.close();
@@ -111,7 +114,7 @@ describe("FTS duplicate attacks", () => {
         schemaVersion: witness.prepare("PRAGMA user_version").get()?.user_version,
         cobalt: env.db.searchFts("cobalt").map(row => row.id),
         quartz: env.db.searchFts("quartz").map(row => row.id),
-      }).toEqual({ dataVersion: versionAfterHealing, schemaVersion: 5, cobalt: ["legacy-cobalt"], quartz: ["legacy-quartz"] });
+      }).toEqual({ dataVersion: versionAfterHealing, schemaVersion: 6, cobalt: ["legacy-cobalt"], quartz: ["legacy-quartz"] });
     } finally {
       witness.close();
     }
@@ -130,7 +133,7 @@ describe("FTS duplicate attacks", () => {
         search: env.db.searchFts("saffron").map(row => row.id),
         version: witness.prepare("PRAGMA user_version").get()?.user_version,
       };
-      expect(observed, JSON.stringify(observed)).toEqual({ memory: "saffron survives index loss", search: ["fts-recovery"], version: 5 });
+      expect(observed, JSON.stringify(observed)).toEqual({ memory: "saffron survives index loss", search: ["fts-recovery"], version: 6 });
     } finally { witness.close(); }
   });
 });

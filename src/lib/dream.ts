@@ -29,6 +29,7 @@ import { syncConfidenceToDb, auditToDb } from "./dbWrite.js";
 import { logError } from "./log.js";
 import { boundedDreamMessages, formatDreamError } from "./dreamDiagnostics.js";
 import { getGnosysHome } from "./paths.js";
+import { embeddingMismatchMessage, type EmbeddingCoverage, type EmbeddingModelId } from "./embeddingModels.js";
 import {
   type DreamEffectivenessRecord,
   type DreamLLMCallRecord,
@@ -123,8 +124,7 @@ export interface DreamReport {
   llmCalls?: DreamLLMCallRecord[];
   totals?: DreamRunRecord["totals"];
   effectiveness?: DreamEffectivenessRecord;
-  /** v5.13.0: embedding coverage found/repaired by the embedding-health phase. */
-  embeddingHealth?: { total: number; missingBefore: number; embedded: number };
+  embeddingHealth?: EmbeddingCoverage & { model: EmbeddingModelId; total: number; missing: number; missingBefore: number; embedded: number };
 }
 
 export interface ReviewSuggestion {
@@ -543,10 +543,6 @@ export class GnosysDreamEngine {
       return this.finalize(report);
     }
 
-    // ─── Phase 1.5: Embedding Health (v5.13.0) ───────────────────────────
-    // Semantic search reads memories.embedding; writes only best-effort
-    // embed. Dream is the safety net: report coverage and backfill missing
-    // vectors during idle time. No LLM involved — local embedding model.
     {
       log("embedding-health", "Phase 1.5: Embedding health check...");
       const embedPhase = this.createPhase("embedding-health");
@@ -554,20 +550,23 @@ export class GnosysDreamEngine {
       report.phases!.push(embedPhase);
       try {
         const total = this.db.getMemoryCount().total;
-        const missingBefore = this.db.countMemoriesMissingEmbedding();
-        const embeddedCount = this.db.getEmbeddingCount();
-        if (missingBefore === 0) {
+        const model = this.config.embeddings.model;
+        const coverage = this.db.getEmbeddingCoverage(model);
+        const missingBefore = total - coverage.matched - coverage.mismatched;
+        report.embeddingHealth = { model, ...coverage, total, missing: missingBefore, missingBefore, embedded: 0 };
+        log("embedding-health", `${model}: ${coverage.matched} matched, ${coverage.mismatched} mismatched, ${missingBefore} missing`);
+        if (coverage.mismatched > 0) {
+          embedPhase.status = "skipped";
+          embedPhase.reason = embeddingMismatchMessage(model, coverage.mismatched);
+          auditToDb(this.db, "dream_embedding_health", undefined, report.embeddingHealth);
+          log("embedding-health", embedPhase.reason);
+        } else if (missingBefore === 0) {
           embedPhase.status = "skipped";
           embedPhase.reason = "all memories embedded";
-          report.embeddingHealth = { total, missingBefore: 0, embedded: 0 };
           log("embedding-health", `All ${total} memories embedded`);
-        } else if (embeddedCount === 0) {
-          // Embeddings never initialized on this install — that's an explicit
-          // user choice (reindex downloads the ~23 MB model); Dream repairs
-          // drift, it doesn't opt users in. Report it loudly and move on.
+        } else if (coverage.matched === 0) {
           embedPhase.status = "skipped";
           embedPhase.reason = "embeddings not initialized — run gnosys_reindex";
-          report.embeddingHealth = { total, missingBefore, embedded: 0 };
           auditToDb(this.db, "dream_embedding_health", undefined, {
             missing: missingBefore,
             total,
@@ -582,12 +581,9 @@ export class GnosysDreamEngine {
           });
           const { backfillCentralDbEmbeddings } = await import("./embedDb.js");
           const { GnosysEmbeddings } = await import("./embeddings.js");
-          // Model-only use — we never touch the embedder's store-local db.
-          const embedder = new GnosysEmbeddings(getGnosysHome());
+          const embedder = new GnosysEmbeddings(getGnosysHome(), model);
           let embedded = 0;
           try {
-            // Chunked so shouldStop() (abort / max-runtime) is honored
-            // between batches; capped per run to bound idle-time work.
             while (embedded < EMBEDDING_BACKFILL_MAX_PER_RUN) {
               if (this.shouldStop().stop) break;
               const chunk = Math.min(128, EMBEDDING_BACKFILL_MAX_PER_RUN - embedded);
@@ -601,7 +597,8 @@ export class GnosysDreamEngine {
           } finally {
             embedder.close();
           }
-          report.embeddingHealth = { total, missingBefore, embedded };
+          const after = this.db.getEmbeddingCoverage(model);
+          report.embeddingHealth = { model, ...after, total, missing: total - after.matched - after.mismatched, missingBefore, embedded };
           if (embedded > 0) {
             auditToDb(this.db, "dream_embedding_backfill", undefined, {
               embedded,
@@ -609,6 +606,7 @@ export class GnosysDreamEngine {
             });
           }
           log("embedding-health", `Embedded ${embedded}/${missingBefore} missing (${total} total)`);
+          log("embedding-health", `${model}: ${after.matched} matched, ${after.mismatched} mismatched, ${report.embeddingHealth.missing} missing`);
         }
       } catch (err) {
         report.errors.push(`Embedding health: ${formatDreamError(err)}`);

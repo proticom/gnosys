@@ -7,14 +7,14 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { GnosysDB } from "../lib/db.js";
-import type { GnosysConfig } from "../lib/config.js";
+import { GnosysConfigSchema, type GnosysConfig } from "../lib/config.js";
 import { GnosysDreamEngine } from "../lib/dream.js";
 
 function baseConfig(): GnosysConfig {
-  return {
+  return GnosysConfigSchema.parse({
     llm: { defaultProvider: "anthropic" },
     dream: { enabled: true },
-  } as unknown as GnosysConfig;
+  });
 }
 
 const decayOnlyDream = {

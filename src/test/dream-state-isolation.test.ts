@@ -16,7 +16,7 @@
  * ~23 MB model) while still reporting the coverage gap.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -25,6 +25,8 @@ import { GnosysConfigSchema, type GnosysConfig } from "../lib/config.js";
 import { GnosysDreamEngine } from "../lib/dream.js";
 import { getDreamStatePath } from "../lib/dreamRunLog.js";
 import { makeMemory } from "./_helpers.js";
+import { GnosysEmbeddings } from "../lib/embeddings.js";
+import { DEFAULT_EMBEDDING_MODEL, MINILM_MODEL, type EmbeddingModelId } from "../lib/embeddingModels.js";
 
 function baseConfig(): GnosysConfig {
   return GnosysConfigSchema.parse({ llm: { defaultProvider: "ollama" }, dream: { enabled: true } });
@@ -53,6 +55,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   db.close();
   if (prevGnosysHome === undefined) {
     delete process.env.GNOSYS_HOME;
@@ -101,26 +104,40 @@ describe("embedding-health phase (v5.13.0)", () => {
     const engine = new GnosysDreamEngine(db, baseConfig(), decayOnlyDream);
     const report = await engine.dream();
 
-    expect(report.embeddingHealth).toEqual({ total: 3, missingBefore: 3, embedded: 0 });
+    expect(report.embeddingHealth).toEqual({ model: DEFAULT_EMBEDDING_MODEL, matched: 0, mismatched: 0, missing: 3, total: 3, missingBefore: 3, embedded: 0 });
     const phase = report.phases?.find((p) => p.name === "embedding-health");
     expect(phase?.status).toBe("skipped");
     expect(phase?.reason).toContain("run gnosys_reindex");
-    // No embedding-related error — the gap is a report, not a failure.
     expect(report.errors.filter((e) => e.includes("Embedding"))).toEqual([]);
   });
 
   it("skips cleanly when every memory is already embedded", async () => {
     const vec = Buffer.from(new Float32Array([1, 2, 3, 4]).buffer);
     for (let i = 1; i <= 3; i++) {
-      db.updateEmbedding(`iso-${i}`, vec);
+      db.replaceEmbeddingChunks(`iso-${i}`, DEFAULT_EMBEDDING_MODEL, [vec]);
     }
 
     const engine = new GnosysDreamEngine(db, baseConfig(), decayOnlyDream);
     const report = await engine.dream();
 
-    expect(report.embeddingHealth).toEqual({ total: 3, missingBefore: 0, embedded: 0 });
+    expect(report.embeddingHealth).toEqual({ model: DEFAULT_EMBEDDING_MODEL, matched: 3, mismatched: 0, missing: 0, total: 3, missingBefore: 0, embedded: 0 });
     const phase = report.phases?.find((p) => p.name === "embedding-health");
     expect(phase?.status).toBe("skipped");
     expect(phase?.reason).toBe("all memories embedded");
+  });
+
+  it.each([DEFAULT_EMBEDDING_MODEL, MINILM_MODEL] satisfies EmbeddingModelId[])("reports mixed coverage for %s without automatically re-embedding", async (model) => {
+    const other = model === DEFAULT_EMBEDDING_MODEL ? MINILM_MODEL : DEFAULT_EMBEDDING_MODEL;
+    const vec = Buffer.from(new Float32Array([1, 0]).buffer);
+    db.replaceEmbeddingChunks("iso-1", model, [vec]);
+    db.replaceEmbeddingChunks("iso-2", other, [vec]);
+    const init = vi.spyOn(GnosysEmbeddings.prototype, "init").mockRejectedValue(new Error("Must not download"));
+    const progress = vi.fn();
+    const report = await new GnosysDreamEngine(db, { ...baseConfig(), embeddings: { model } }, decayOnlyDream).dream(progress);
+    expect(report.embeddingHealth).toEqual({ model, matched: 1, mismatched: 1, missing: 1, total: 3, missingBefore: 1, embedded: 0 });
+    expect(progress).toHaveBeenCalledWith("embedding-health", `${model}: 1 matched, 1 mismatched, 1 missing`);
+    expect(report.phases?.find((phase) => phase.name === "embedding-health")?.reason).toBe(`1 memories still need re-embedding for ${model}. Using keyword search. Run gnosys re-embed.`);
+    expect(db.getMemoryEmbeddingChunks("iso-2")?.modelId).toBe(other);
+    expect(init.mock.calls).toEqual([]);
   });
 });

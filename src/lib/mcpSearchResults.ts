@@ -5,7 +5,7 @@ import { EMBEDDING_FALLBACK_NOTE } from "./embeddingHealth.js";
 type SearchPresentation =
   | { kind: "hybrid"; embeddingCount: number }
   | { kind: "semantic" }
-  | { kind: "keyword-fallback"; requested: "hybrid" | "semantic" };
+  | { kind: "keyword-fallback"; requested: "hybrid" | "semantic"; note?: string };
 
 export function formatMcpSearchResults({ query, results, search }: {
   query: string;
@@ -13,7 +13,7 @@ export function formatMcpSearchResults({ query, results, search }: {
   search: SearchPresentation;
 }): string {
   const warning = search.kind === "keyword-fallback"
-    ? `${EMBEDDING_FALLBACK_NOTE}\n\n`
+    ? `${search.note ?? EMBEDDING_FALLBACK_NOTE}\n\n`
     : "";
   const semantic = search.kind === "semantic" || (search.kind === "keyword-fallback" && search.requested === "semantic");
   const resultKind = semantic ? `${search.kind === "keyword-fallback" ? "keyword" : "semantic"} results` : "results";

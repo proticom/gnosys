@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GnosysDbSearch } from "../lib/dbSearch.js";
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/embeddingModels.js";
 import { cleanupTestEnv, createTestEnv, makeMemory, type TestEnv } from "./_helpers.js";
 
 let env: TestEnv;
@@ -15,6 +16,7 @@ describe("hybrid archive fallback respects project visibility", () => {
     env.db.insertMemory(makeMemory({ id: "p1-archived", ...archived, scope: "project", project_id: "p1" }));
     env.db.insertMemory(makeMemory({ id: "p2-archived", ...archived, scope: "project", project_id: "p2" }));
     env.db.insertMemory(makeMemory({ id: "user-archived", ...archived, scope: "user", project_id: null }));
+    for (const memory of env.db.getAllEmbeddings()) env.db.replaceEmbeddingChunks(memory.id, DEFAULT_EMBEDDING_MODEL, [memory.embedding]);
     const search = new GnosysDbSearch(env.db);
     const embed = async () => new Float32Array([1, 0]);
     const archiveIds = async (visibility?: { projectId: string }) =>
