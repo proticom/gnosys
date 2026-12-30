@@ -78,6 +78,13 @@ immediate resource cleanup and exits with its status. HTTP ignores stdin closure
 On a signal, HTTP rejects new requests and drains admitted POST responses before closing SSE streams.
 Synchronous event-loop blocking (for example a long handler or SQLite call) defeats the shutdown bound/backstop; there is no watchdog process.
 
+HTTP tool calls allow at most 10,000 combined array elements and object members
+across the `arguments` tree, checked before schema validation and tool execution.
+Set `GNOSYS_HTTP_MAX_TOOL_INPUT_ELEMENTS` to override this limit. It accepts only
+positive decimal integers without signs or whitespace, up to 9007199254740991.
+Unset or invalid values use 10000. This setting does not affect stdio or the
+separate 4 MiB HTTP body limit.
+
 | Tool | Tier | Description |
 |------|------|-------------|
 | `gnosys_discover` | standard | Discover relevant memories by describing what you're working on. |

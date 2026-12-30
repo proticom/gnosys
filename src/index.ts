@@ -153,11 +153,22 @@ function makeServerInstructions(): string {
 }
 
 /** Create the server at start time so instructions read the env then, not at import. */
-function createGnosysMcpServer(): McpServer {
+function createGnosysMcpServer(maxToolInputElements?: number): McpServer {
   return new McpServer(
     { name: "gnosys", version: RUNNING_VERSION },
-    { instructions: makeServerInstructions() },
+    { instructions: makeServerInstructions(), maxToolInputElements },
   );
+}
+
+export function createGnosysHttpMcpServer(): McpServer {
+  const raw = process.env.GNOSYS_HTTP_MAX_TOOL_INPUT_ELEMENTS;
+  const configured = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  const maxToolInputElements = Number.isSafeInteger(configured) && configured > 0
+    ? configured
+    : 10_000;
+  const server = createGnosysMcpServer(maxToolInputElements);
+  registerCapabilities(server);
+  return server;
 }
 
 // v5.12.1 reliability: every tool handler resolves a ToolContext whose
@@ -4694,11 +4705,7 @@ export async function startMcpServer() {
         port,
         authToken,
         log: (m) => console.error(`Gnosys MCP[http]: ${m}`),
-        makeServer: () => {
-          const s = createGnosysMcpServer();
-          registerCapabilities(s);
-          return s;
-        },
+        makeServer: createGnosysHttpMcpServer,
       });
       const shutdown = createStdioShutdown({
         drain: () => http.drain(),

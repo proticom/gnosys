@@ -30,6 +30,7 @@ gnosys serve --transport http --host 0.0.0.0 --port 7777 --token <secret>
 - **`--with-maintenance`:** schedules maintenance on server start (30s delay) and every 6 hours; all messages use stderr (`[maintenance] ...`).
 - **HTTP transport:** sets `GNOSYS_TRANSPORT=http`, `GNOSYS_HTTP_HOST`, `GNOSYS_HTTP_PORT`, and optionally `GNOSYS_SERVE_TOKEN` before the MCP server starts.
 - **HTTP auth:** when `--token` is set, clients must send `Authorization: Bearer <token>`.
+- **HTTP tool input limit:** `GNOSYS_HTTP_MAX_TOOL_INPUT_ELEMENTS` defaults to `10000` combined array elements and object members across each tool call's `arguments` tree. The SDK checks it before schema validation and tool execution. Overrides must be positive decimal integers without signs or whitespace, at most `9007199254740991`. Unset or invalid values use `10000`. Stdio is unaffected; the separate HTTP body limit remains 4 MiB.
 
 ## Platform notes
 

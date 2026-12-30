@@ -57,6 +57,13 @@ maps each machine's paths correctly.
 - Binds `127.0.0.1` by default. Only expose it over a trusted network (Tailscale
   tailnet), never the public internet.
 - Set `GNOSYS_SERVE_TOKEN` (or `--token`) to require `Authorization: Bearer …`.
+- HTTP tool calls, including Docker deployments, default to at most `10000`
+  combined array elements and object members across the `arguments` tree.
+  The SDK checks this before schema validation and tool execution.
+  Override with `GNOSYS_HTTP_MAX_TOOL_INPUT_ELEMENTS` (Docker: `-e GNOSYS_HTTP_MAX_TOOL_INPUT_ELEMENTS=10000`).
+  Only positive decimal integers without signs or whitespace, up to
+  `9007199254740991`, are accepted. Unset or invalid values use `10000`.
+  This does not affect stdio or the separate 4 MiB HTTP body limit.
 - `/health` is unauthenticated (liveness only; reveals nothing but session count).
 
 ## Rate limiting
