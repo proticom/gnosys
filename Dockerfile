@@ -1,5 +1,5 @@
 # ─── Stage 1: Build ──────────────────────────────────────────────────────
-FROM node:24.22.1-alpine AS builder
+FROM node:24.24.0-alpine AS builder
 
 WORKDIR /app
 
@@ -12,13 +12,14 @@ RUN npm ci
 
 COPY tsconfig.json tsconfig.build.json ./
 COPY src/ ./src/
+COPY scripts/sync-version.mjs ./scripts/
 RUN npm run build
 
 # Remove dev dependencies
 RUN npm prune --omit=dev
 
 # ─── Stage 2: Runtime ────────────────────────────────────────────────────
-FROM node:24.22.1-alpine
+FROM node:24.24.0-alpine
 
 WORKDIR /app
 
